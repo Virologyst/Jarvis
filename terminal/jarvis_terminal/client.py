@@ -3,7 +3,14 @@
 Local states:
   idle       listening for "hey Jarvis" (or a button tap)
   listening  streaming the mic to the brain until you stop talking
-  waiting    brain is thinking or speaking; mic ignored (no echo of Jarvis's voice)
+  waiting    brain is thinking or speaking; the mic only listens for an interruption
+
+Interrupting (barge-in, JARVIS_BARGE_IN): "hey Jarvis" stops Jarvis and listens, whether it's
+thinking or talking. With an echo-cancelling mic (a speakerphone such as the Jabra Speak, which
+takes Jarvis's own voice out of what the mic hears), simply talking over Jarvis does too: a run
+of clear voice, well above what's left of Jarvis's voice in the mic, stops it and the words are
+kept. "voice" (default for echo-cancelling devices), "wake" (only "hey Jarvis"; the default
+otherwise, since plain speakers would let Jarvis interrupt itself) or "off".
 
 Permanent listening (switched by voice through the brain, or the toggle on the screen): while
 idle, any clear voice starts listening instead of "hey Jarvis". It still needs a run of voiced
@@ -86,6 +93,13 @@ ONSET_FRAMES = int(os.environ.get("JARVIS_ONSET_FRAMES", "3"))
 ONSET_PREROLL_S = 1.0
 # ...and nothing opens it while Jarvis is speaking or for this long after (its own voice)
 ECHO_GUARD_S = float(os.environ.get("JARVIS_ECHO_GUARD_S", "0.8"))
+# Barge-in (see the top): mode, then for talking over Jarvis how long the voice must last, how
+# long after Jarvis starts before it counts, and how far above Jarvis's leftover echo it must be
+BARGE_IN = os.environ.get("JARVIS_BARGE_IN", "").strip().lower()   # "" = by the device
+BARGE_FRAMES = int(os.environ.get("JARVIS_BARGE_FRAMES", "4"))      # 0.32 s
+BARGE_GRACE_S = 0.4
+BARGE_ECHO_FACTOR = float(os.environ.get("JARVIS_BARGE_ECHO_FACTOR", "4"))
+BARGE_KEEP_S = 1.2     # audio from just before the interruption, sent so the first words count
 MIC_LAG_WARN_FRAMES = 6    # mic frames waiting to be handled (0.48 s): we've fallen behind live audio
 
 
@@ -149,6 +163,19 @@ class Terminal:
         self.always_listening = False   # permanent listening; off at startup
         self._onset = 0                 # voiced frames in a row while idle
         self._quiet_until = 0.0         # echo guard: ignore voices until then
+        # Barge-in: recent mic audio while Jarvis talks, Jarvis's leftover echo level, voiced run
+        self._barge_buf: collections.deque[bytes] = collections.deque(
+            maxlen=int(BARGE_KEEP_S / FRAME_S))
+        self._echo_levels: collections.deque[float] = collections.deque(maxlen=int(4 / FRAME_S))
+        self._speak_started = 0.0
+        self._barge_run = 0
+        self._speak_stats: list[tuple[float, bool]] = []   # (level, voiced) while Jarvis talks
+
+    @property
+    def barge_mode(self) -> str:
+        if BARGE_IN in ("voice", "wake", "off"):
+            return BARGE_IN
+        return "voice" if "echo cancel" in (self.mic_open or "").lower() else "wake"
 
     # ---- outputs -------------------------------------------------------
 
@@ -428,9 +455,70 @@ class Terminal:
         self._reset_vad()
         log.info("permanent listening %s", "on" if on else "off")
 
+    async def _barge_in(self, frame: bytes, level: float) -> bool:
+        """While Jarvis is thinking or talking: has someone interrupted? Then stop it and listen."""
+        busy = self.player.busy
+        if not busy:
+            if self._speak_started and self._speak_stats:
+                self._log_echo()
+            self._speak_started, self._barge_run = 0.0, 0
+        mode = self.barge_mode
+        if mode == "off" or not self.brain_ws or self.state == "listening" or (
+                self.state == "idle" and not busy):
+            return False
+        self._barge_buf.append(frame)
+        # "Hey Jarvis" (idle already listens for it, through the usual path)
+        if self.state == "waiting" and self.wake and self.wake.check(frame) == WAKE:
+            await self._interrupt("wake word")
+            return True
+        if mode != "voice" or not busy:
+            return False
+        now = time.monotonic()
+        if not self._speak_started:
+            self._speak_started = now
+            self._echo_levels.clear()
+            self._speak_stats = []
+            self._reset_vad()
+        voiced = self._is_voice(frame, level)
+        self._speak_stats.append((level, voiced))
+        self._echo_levels.append(level)
+        if len(self._speak_stats) * FRAME_S < BARGE_GRACE_S:   # counted in audio, not wall time
+            return False
+        echo = float(np.median(self._echo_levels))
+        if voiced and level >= max(MIN_SPEECH_RMS, echo * BARGE_ECHO_FACTOR):
+            self._barge_run += 1
+        else:
+            self._barge_run = 0
+        if self._barge_run >= BARGE_FRAMES:
+            await self._interrupt(f"voice at {level:.0f}, Jarvis's echo about {echo:.0f}")
+            return True
+        return False
+
+    async def _interrupt(self, why: str) -> None:
+        log.info("[barge-in] interrupted Jarvis (%s)", why)
+        if self._speak_stats:
+            self._log_echo()
+        self._speak_started, self._barge_run = 0.0, 0
+        self.preroll.clear()
+        self.preroll.extend(self._barge_buf)
+        self._barge_buf.clear()
+        await self.start_listening("barge_in", with_preroll=True, preroll_s=BARGE_KEEP_S)
+
+    def _log_echo(self) -> None:
+        """How loud Jarvis's own voice is in the mic while it talks, for tuning barge-in."""
+        levels = np.array([lv for lv, _ in self._speak_stats])
+        voiced = sum(1 for _, v in self._speak_stats if v)
+        log.info("[barge-in] while Jarvis talked (%.1fs): mic level median %.0f, 90%% %.0f, max "
+                 "%.0f; voice detector on %d%% of frames", len(levels) * FRAME_S,
+                 np.median(levels), np.percentile(levels, 90), levels.max(),
+                 100 * voiced // max(1, len(levels)))
+        self._speak_stats = []
+
     async def _on_frame(self, frame: bytes) -> None:
         level = rms(frame)
         self.mic_level = min(1.0, level / 3000.0)
+        if await self._barge_in(frame, level):
+            return
         if self.state == "idle":
             self.noise_floor = 0.95 * self.noise_floor + 0.05 * level
             self.preroll.append(frame)
@@ -525,7 +613,9 @@ class Terminal:
                         async for msg in ws:
                             if msg.type == WSMsgType.TEXT:
                                 await self._from_brain(msg.data)
-                            elif msg.type == WSMsgType.BINARY:
+                            elif msg.type == WSMsgType.BINARY and self.state != "listening":
+                                # (while listening, any audio still arriving is from a reply
+                                # Sir has just interrupted)
                                 self.player.feed(msg.data)
                 except (aiohttp.ClientError, OSError) as e:
                     log.warning("brain unavailable (%s); retrying in %.0fs", e, delay)
