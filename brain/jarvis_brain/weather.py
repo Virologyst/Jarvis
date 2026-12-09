@@ -1,0 +1,270 @@
+"""Weather for Jarvis from the Bureau of Meteorology: forecasts, current conditions and warnings
+in the forecast text.
+
+Uses the Bureau's public anonymous FTP feeds (ftp.bom.gov.au/anon/gen/fwo), the products it
+publishes for anyone to use: per state, a 7-day town forecast (temperatures, rain chance, a short
+summary), the detailed capital-city forecast (storms, severe weather, UV) and the latest reading
+from every weather station. No key or account. Files are kept for 15 minutes, so a follow-up
+question doesn't download them again. Only reads; nothing about Sir is sent.
+
+The Bureau's app API (api.weather.bom.gov.au) refuses programs, so it isn't used.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import difflib
+import ftplib
+import io
+import logging
+import os
+import re
+import time
+import xml.etree.ElementTree as ET
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+
+log = logging.getLogger(__name__)
+
+PLACE_VAR = "JARVIS_WEATHER_PLACE"        # where "the weather" means, unless Sir names a place
+DEFAULT_PLACE = "Brisbane"
+FTP_HOST = "ftp.bom.gov.au"
+FTP_DIR = "/anon/gen/fwo/"
+TIMEOUT_S = 15.0
+MAX_BYTES = 8 * 1024 * 1024
+CACHE_S = 15 * 60
+MAX_DAYS = 7
+DEFAULT_DAYS = 3
+
+# Per state: the town forecasts (precis), the detailed capital-city forecast, and observations
+STATES = {
+    "QLD": {"towns": "IDQ11295", "city": "IDQ10095", "obs": "IDQ60920"},
+    "NSW": {"towns": "IDN11060", "city": None, "obs": "IDN60920"},   # includes the ACT
+    "VIC": {"towns": "IDV10753", "city": None, "obs": "IDV60920"},
+    "SA": {"towns": "IDS10044", "city": None, "obs": "IDS60920"},
+    "WA": {"towns": "IDW14199", "city": None, "obs": "IDW60920"},
+    "TAS": {"towns": "IDT16710", "city": None, "obs": "IDT60920"},
+    "NT": {"towns": "IDD10207", "city": None, "obs": "IDD60920"},
+}
+STATE_NAMES = {"queensland": "QLD", "qld": "QLD", "new south wales": "NSW", "nsw": "NSW",
+               "act": "NSW", "canberra": "NSW", "victoria": "VIC", "vic": "VIC",
+               "south australia": "SA", "sa": "SA", "western australia": "WA", "wa": "WA",
+               "tasmania": "TAS", "tas": "TAS", "northern territory": "NT", "nt": "NT"}
+HOME_STATE = "QLD"
+
+Fetch = Callable[[str], Awaitable[bytes]]
+
+
+class WeatherError(Exception):
+    """Something Jarvis can say."""
+
+
+async def ftp_fetch(name: str) -> bytes:
+    """Download one product file from the Bureau's anonymous FTP."""
+    def get() -> bytes:
+        buf = io.BytesIO()
+        with ftplib.FTP(FTP_HOST, timeout=TIMEOUT_S) as ftp:
+            ftp.login()
+
+            def write(chunk: bytes) -> None:
+                if buf.tell() + len(chunk) > MAX_BYTES:
+                    raise WeatherError("The Bureau's file was unexpectedly large.")
+                buf.write(chunk)
+            ftp.retrbinary("RETR " + FTP_DIR + name, write)
+        return buf.getvalue()
+    return await asyncio.wait_for(asyncio.to_thread(get), TIMEOUT_S + 5)
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9 ]", "", re.sub(r"\s+", " ", (name or "").lower())).strip()
+
+
+def _num(text: str | None) -> str:
+    """'29.0' -> '29', '29.2' -> '29.2'."""
+    try:
+        v = float(text or "")
+    except ValueError:
+        return ""
+    return str(int(v)) if v == int(v) else f"{v:.1f}"
+
+
+def _day_name(iso: str, today: datetime) -> str:
+    try:
+        d = datetime.fromisoformat(iso)
+    except ValueError:
+        return "?"
+    delta = (d.date() - today.date()).days
+    if delta == 0:
+        return "Today"
+    if delta == 1:
+        return "Tomorrow"
+    return d.strftime("%A %-d %B") if os.name != "nt" else d.strftime("%A %#d %B")
+
+
+def _time_said(iso: str) -> str:
+    try:
+        d = datetime.fromisoformat(iso)
+    except ValueError:
+        return ""
+    return d.strftime("%I:%M %p").lstrip("0").lower() + " " + (
+        "today" if d.date() == datetime.now(d.tzinfo).date() else d.strftime("%a %d %b"))
+
+
+class Weather:
+    """The weather tool: forecast plus current conditions for a place."""
+
+    def __init__(self, default_place: str = DEFAULT_PLACE, fetch: Fetch | None = None,
+                 now: Callable[[], float] = time.monotonic):
+        self.default_place = (default_place or DEFAULT_PLACE).strip()
+        self._fetch = fetch or ftp_fetch
+        self._now = now
+        self._cache: dict[str, tuple[float, ET.Element]] = {}
+
+    @classmethod
+    def from_env(cls) -> "Weather":
+        return cls(os.environ.get(PLACE_VAR) or DEFAULT_PLACE)
+
+    async def _product(self, pid: str) -> ET.Element:
+        hit = self._cache.get(pid)
+        if hit and self._now() - hit[0] < CACHE_S:
+            return hit[1]
+        try:
+            raw = await self._fetch(pid + ".xml")
+        except WeatherError:
+            raise
+        except (asyncio.TimeoutError, TimeoutError):
+            raise WeatherError("The Bureau of Meteorology took too long to answer; try again "
+                               "in a moment.")
+        except (OSError, EOFError, ftplib.Error) as e:
+            log.warning("weather: %s %s", pid, e)
+            raise WeatherError("I couldn't reach the Bureau of Meteorology just now.")
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            raise WeatherError("The Bureau sent back something I couldn't read.")
+        self._cache[pid] = (self._now(), root)
+        return root
+
+    async def report(self, place: str = "", days: int = DEFAULT_DAYS, state: str = "") -> str:
+        place = re.sub(r"\s+", " ", place or "").strip() or self.default_place
+        days = max(1, min(MAX_DAYS, days))
+        wanted = STATE_NAMES.get(_norm(state), (state or "").strip().upper())
+        order = [wanted] if wanted in STATES else [HOME_STATE] + [s for s in STATES
+                                                                  if s != HOME_STATE]
+        found = None
+        names: list[tuple[str, str]] = []
+        for st in order:
+            try:
+                towns = await self._product(STATES[st]["towns"])
+            except WeatherError:
+                if st == order[0]:
+                    raise
+                continue
+            areas = {_norm(a.get("description", "")): a for a in towns.iter("area")
+                     if a.get("type") == "location"}
+            names += [(a.get("description", ""), st) for a in areas.values()]
+            area = areas.get(_norm(place))
+            if area is not None:
+                found = (st, area, towns)
+                break
+        if found is None:
+            close = difflib.get_close_matches(_norm(place), [_norm(n) for n, _ in names], 4, 0.75)
+            pretty = [n for n, _ in names if _norm(n) in close]
+            hint = f" Close names: {', '.join(pretty)}." if pretty else ""
+            return (f"The Bureau has no forecast for '{place}'.{hint} [It forecasts for towns and "
+                    "suburbs with their own forecast; try the nearest larger town or suburb you "
+                    "know of, or give the state.]")
+        st, area, towns = found
+        name = area.get("description", place)
+        issued = towns.findtext(".//amoc/issue-time-local") or ""
+        lines = [f"[Bureau of Meteorology, {name} ({st}), forecast issued {_time_said(issued)}.]"]
+        now_line = await self._now_line(st, name)
+        if now_line:
+            lines.append(now_line)
+        detail = await self._detail(st, name)
+        today = datetime.now()
+        for i, period in enumerate(area.findall("forecast-period")[:days]):
+            start = period.get("start-time-local", "")
+            try:
+                today = datetime.now(datetime.fromisoformat(start).tzinfo)
+            except ValueError:
+                pass
+            vals = {e.get("type"): (e.text or "").strip() for e in period.findall("element")}
+            vals.update({t.get("type"): (t.text or "").strip() for t in period.findall("text")})
+            lo, hi = vals.get("air_temperature_minimum"), vals.get("air_temperature_maximum")
+            temps = (f"{lo} to {hi}" if lo and hi else f"max {hi}" if hi else
+                     f"min {lo}" if lo else "")
+            parts = [p for p in (temps and temps + " degrees", vals.get("precis", "").rstrip("."),
+                                 vals.get("probability_of_precipitation") and
+                                 f"chance of rain {vals['probability_of_precipitation']}",
+                                 vals.get("precipitation_range") and
+                                 f"rain {vals['precipitation_range']}") if p]
+            line = f"{_day_name(start, today)}: " + ", ".join(parts) + "."
+            more = detail.get(start[:10])
+            if more:
+                line += f" Detail: {more}"
+            lines.append(line)
+        return "\n".join(lines)
+
+    async def _now_line(self, st: str, name: str) -> str:
+        try:
+            obs = await self._product(STATES[st]["obs"])
+        except WeatherError:
+            return ""
+        stations = list(obs.iter("station"))
+        pick = next((s for s in stations if _norm(s.get("description", "")) == _norm(name)), None)
+        if pick is None:
+            pick = next((s for s in stations
+                         if _norm(s.get("description", "")).startswith(_norm(name) + " ")), None)
+        if pick is None:
+            return ""
+        period = pick.find("period")
+        if period is None:
+            return ""
+        v = {e.get("type"): (e.text or "").strip() for e in period.iter("element")}
+        bits = []
+        if v.get("air_temperature"):
+            bits.append(f"{_num(v['air_temperature'])} degrees")
+        if v.get("apparent_temp"):
+            bits.append(f"feels like {_num(v['apparent_temp'])}")
+        if v.get("rel-humidity"):
+            bits.append(f"humidity {v['rel-humidity']}%")
+        if v.get("wind_spd_kmh"):
+            wind = f"wind {v.get('wind_dir', '')} {v['wind_spd_kmh']} km/h".replace("  ", " ")
+            if v.get("gust_kmh"):
+                wind += f", gusting {v['gust_kmh']}"
+            bits.append(wind)
+        if v.get("rainfall") not in (None, ""):
+            bits.append(f"rain since 9am {_num(v['rainfall'])} mm")
+        if not bits:
+            return ""
+        when = _time_said(period.get("time-local", ""))
+        return f"Now ({pick.get('description')} station, {when}): " + ", ".join(bits) + "."
+
+    async def _detail(self, st: str, name: str) -> dict[str, str]:
+        """The detailed forecast words (storms, severe weather, UV) by date, where the Bureau
+        writes one for this place."""
+        pid = STATES[st]["city"]
+        if not pid:
+            return {}
+        try:
+            city = await self._product(pid)
+        except WeatherError:
+            return {}
+        # The place's own words if it has them, else the metropolitan forecast of that name
+        # (Brisbane's storm and UV words are on the metropolitan area, not the location)
+        for kind in ("location", "metropolitan"):
+            out = {}
+            for area in city.iter("area"):
+                if area.get("type") != kind or _norm(area.get("description", "")) != _norm(name):
+                    continue
+                for period in area.findall("forecast-period"):
+                    texts = {t.get("type"): (t.text or "").strip() for t in period.findall("text")}
+                    words = " ".join(p for p in (texts.get("forecast", ""),
+                                                 texts.get("uv_alert") and
+                                                 "UV: " + texts["uv_alert"]) if p)
+                    if words:
+                        out[period.get("start-time-local", "")[:10]] = words
+            if out:
+                return out
+        return {}

@@ -16,7 +16,8 @@ Jarvis can look things up online: "find me a multi-bay hard drive dock and what 
 Jarvis picks by the question (see "The internet" in `persona.py`), and tries the other way if one
 isn't working. Claude's search uses the basic `web_search_20250305` on purpose: on 2026-12-09 the
 newer versions (which filter results with code) were no more accurate and sometimes said their
-working out loud. Neither finds a live weather forecast reliably (search pages are cached).
+working out loud. Neither finds a live weather forecast reliably (search pages are cached), so
+weather questions go to the `weather` tool instead ([weather.md](weather.md)).
 
 Code: `brain/jarvis_brain/web.py` (Brave and page reading), `WEB_SEARCH` and `request_tools()` in
 `tools.py` (Claude's search).

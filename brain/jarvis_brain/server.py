@@ -54,6 +54,7 @@ from .mail_watch import Announcement, ImportantSenders, MailWatcher, Sorter, par
 from .tasks import TaskStore
 from .vault import Vault
 from .github import TOKEN_VAR as GITHUB_TOKEN_VAR, GitHubAccess
+from .weather import Weather
 from .web import KEY_VAR as WEB_KEY_VAR, WebAccess
 from .tools import CLAUDE_SEARCH_VAR, ToolBox, request_tools
 from .tts import make_speaker
@@ -132,6 +133,9 @@ class Brain:
                  else f"off ({CLAUDE_SEARCH_VAR})")
         # Sir's GitHub repositories (github.py): read-only, with the token he adds to .env by hand
         self.github = GitHubAccess.from_env()
+        # Weather (weather.py): the Bureau of Meteorology's public feeds, no key
+        self.weather = Weather.from_env()
+        log.info("weather: Bureau of Meteorology, usual place %s", self.weather.default_place)
         log.info("github: %s", "configured" if self.github.configured
                  else f"not set up ({GITHUB_TOKEN_VAR})")
         self.reminders = ReminderService(self.tasks, self.deliver_reminder)
@@ -293,6 +297,7 @@ class TerminalSession:
                         mailbox=getattr(brain, "mailbox", None),
                         web=getattr(brain, "web", None),
                         github=getattr(brain, "github", None),
+                        weather=getattr(brain, "weather", None),
                         calendar=getattr(brain, "calendar", None),
                         briefings=getattr(brain, "briefings", None))
         self.conversation = Conversation(brain.client, s.model, s.effort, s.idle_reset_minutes,

@@ -164,6 +164,11 @@ Deleting a task or text (only when Sir asks) goes on an approval card and is re-
 it's made.
 See [vault.md](vault.md).
 
+## Weather
+`brain/jarvis_brain/weather.py`: the `weather` tool (always loaded), from the Bureau of
+Meteorology's public FTP feeds: town forecasts, Brisbane's detailed forecast and station
+observations for every state, no key, cached 15 minutes. See [weather.md](weather.md).
+
 ## The internet
 Hybrid search: `web_search` is Claude's own server-side web search for quick questions
 (`tools.WEB_SEARCH`, always loaded), and `brain/jarvis_brain/web.py` has `web_search_wide` (Brave

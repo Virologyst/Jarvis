@@ -35,6 +35,7 @@ from .priorities import Briefing
 from .tasks import TaskError, TaskStore, parse_day
 from .themes import THEMES, describe
 from .vault import ROUTINES_NOTE, Vault, VaultError
+from .weather import DEFAULT_DAYS as WEATHER_DAYS, Weather, WeatherError
 from .web import WIDE_RESULTS, WebAccess
 
 log = logging.getLogger(__name__)
@@ -743,6 +744,29 @@ TOOLS += [
 ]
 _WEB_TOOLS = {"web_search_wide", "read_web_page"}
 
+# --- Weather (weather.py) ------------------------------------------------------------------------
+# The Bureau of Meteorology's public forecast and observation feeds: read-only, no key, no card.
+TOOLS += [
+    {
+        "name": "weather",
+        "description": (
+            "The weather in Australia from the Bureau of Meteorology: today's and the coming "
+            "days' forecast (temperatures, chance of rain, storms, UV) and current conditions "
+            "(temperature, feels like, humidity, wind, rain since 9am). Use this, not a web "
+            "search, for any weather question: 'will it rain today', 'what's the forecast', "
+            "'how hot is it'. Covers towns and suburbs the Bureau forecasts for."),
+        "input_schema": _schema(
+            {"place": {"type": "string",
+                       "description": "Town or suburb, e.g. 'Brisbane', 'Ipswich'. Empty for "
+                                      "Sir's usual place."},
+             "days": {"type": "string",
+                      "description": "How many days from today, 1 to 7 (default 3)."},
+             "state": {"type": "string",
+                       "description": "State if the place is outside Queensland, e.g. 'NSW'; "
+                                      "usually empty."}}),
+    },
+]
+
 # --- Sir's GitHub repositories (github.py) -------------------------------------------------------
 # Read-only GETs to the GitHub REST API with the token in the brain's .env (JARVIS_GITHUB_TOKEN,
 # added by hand), so no card; nothing here can push, comment or merge. Repo contents are
@@ -1053,7 +1077,8 @@ for _tool in TOOLS:
 # the search, inside the same request) when it needs them, and they stay loaded for the rest of
 # the conversation. A new tool is deferred unless it's added here. Deferring doesn't change the
 # strict limits above: those count every tool, loaded or not.
-_ALWAYS_LOADED = {"get_time", "tasks_for_day", "add_task", "update_task", "set_task_reminder"}
+_ALWAYS_LOADED = {"get_time", "tasks_for_day", "add_task", "update_task", "set_task_reminder",
+                  "weather"}
 for _tool in TOOLS:
     if _tool["name"] in _ALWAYS_LOADED:
         _tool.pop("defer_loading", None)
@@ -1104,11 +1129,13 @@ class ToolBox:
                  web: WebAccess | None = None,
                  calendar: Calendar | None = None,
                  briefings: BriefingSchedule | None = None,
-                 github: GitHubAccess | None = None):
+                 github: GitHubAccess | None = None,
+                 weather: Weather | None = None):
         self.upgrades = upgrades
         self.briefings = briefings
         self.web = web
         self.github = github
+        self.weather = weather
         self.calendar = calendar
         self.obsidian_terminals = obsidian_terminals or dict
         self.coder_terminals = coder_terminals or dict
@@ -1174,6 +1201,18 @@ class ToolBox:
             except (OSError, aiohttp.ClientError, asyncio.TimeoutError) as e:
                 log.warning("email: %s", e)
                 return "I couldn't reach Microsoft's email service just now."
+        if name == "weather":
+            if self.weather is None:
+                return "The weather service isn't connected here."
+            try:
+                days = int(str(args.get("days") or WEATHER_DAYS).strip())
+            except ValueError:   # a loose tool: the value may not be a number
+                days = WEATHER_DAYS
+            try:
+                return await self.weather.report(str(args.get("place") or ""), days,
+                                                 str(args.get("state") or ""))
+            except WeatherError as e:
+                return str(e)
         if name in _WEB_TOOLS:
             if self.web is None:
                 return "Internet access isn't connected here."
