@@ -760,7 +760,8 @@ TOOLS += [
                        "description": "Town or suburb, e.g. 'Brisbane', 'Ipswich'. Empty for "
                                       "Sir's usual place."},
              "days": {"type": "string",
-                      "description": "How many days from today, 1 to 7 (default 3)."},
+                      "description": "How many days from today, 1 to 7 (default 3); 7 "
+                                     "for the weekend or the week ahead."},
              "state": {"type": "string",
                        "description": "State if the place is outside Queensland, e.g. 'NSW'; "
                                       "usually empty."}}),

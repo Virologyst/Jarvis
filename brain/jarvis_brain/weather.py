@@ -94,11 +94,13 @@ def _day_name(iso: str, today: datetime) -> str:
     except ValueError:
         return "?"
     delta = (d.date() - today.date()).days
+    date = d.strftime("%A %-d %B") if os.name != "nt" else d.strftime("%A %#d %B")
+    # The weekday and date every time, so "this weekend" needs no working out
     if delta == 0:
-        return "Today"
+        return f"Today ({date})"
     if delta == 1:
-        return "Tomorrow"
-    return d.strftime("%A %-d %B") if os.name != "nt" else d.strftime("%A %#d %B")
+        return f"Tomorrow ({date})"
+    return date
 
 
 def _time_said(iso: str) -> str:
