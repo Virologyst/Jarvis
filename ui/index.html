@@ -64,6 +64,17 @@
   .msg.err { align-self: center; color: var(--danger); font-size: 14px; background: none; }
   .msg img { display: block; max-width: 220px; max-height: 160px; border-radius: 8px; margin-bottom: 6px; }
   .hint { color: var(--muted); text-align: center; margin: auto; }
+  /* code J puts on screen (never spoken), and copy buttons */
+  .msg .code { margin: 8px 0; border: 1px solid var(--border); border-radius: 10px;
+    background: #070a0e; overflow: hidden; white-space: normal; }
+  .msg .code-head { display: flex; justify-content: space-between; align-items: center;
+    padding: 4px 6px 4px 12px; font-size: 13px; color: var(--muted); background: #10161e; }
+  .msg pre { margin: 0; padding: 10px 12px; overflow-x: auto; white-space: pre; user-select: text;
+    font: 14px/1.45 "Cascadia Mono", Consolas, "SFMono-Regular", monospace; color: #e6edf3; }
+  .msg button.copy { font-size: 13px; padding: 3px 10px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--border); background: #1b2733; color: var(--muted); touch-action: manipulation; }
+  .msg button.copy:hover { color: var(--text); }
+  .msg .msg-foot { display: flex; justify-content: flex-end; margin-top: 6px; white-space: normal; }
 
   /* ===== the input bar (type, attach or paste pictures) ===== */
   #composer { display: flex; flex-direction: column; gap: 8px; }
@@ -145,7 +156,13 @@
   /* conversation fades in from the bottom; no boxes, no borders */
   body[data-theme="arc"] .right { position: fixed; left: 0; right: 0; bottom: 0; padding: 0 6vw 18px;
     pointer-events: none; gap: 10px; }
-  body[data-theme="arc"] #log { height: 33vh; flex: none; gap: 6px; overflow-y: hidden;
+  /* the face behind still takes taps; only the messages themselves can be selected and copied */
+  body[data-theme="arc"] .msg { pointer-events: auto; }
+  body[data-theme="arc"] .msg .code { background: rgba(0, 12, 20, .92); border-color: #1d4a66; }
+  body[data-theme="arc"] .msg pre { text-shadow: none; color: #dff7ff; }
+  body[data-theme="arc"] .msg button.copy { background: rgba(0, 12, 20, .88); border-color: #1d4a66;
+    color: #7fdcff; text-shadow: none; }
+  body[data-theme="arc"] #log { height: 33vh; flex: none; gap: 6px; overflow-y: auto; scrollbar-width: none;
     -webkit-mask-image: linear-gradient(to top, #000 45%, transparent 100%);
             mask-image: linear-gradient(to top, #000 45%, transparent 100%); }
   body[data-theme="arc"] .hint { display: none; }
@@ -327,6 +344,46 @@
     return el;
   }
 
+  // J's replies arrive as raw text that may hold ``` code blocks: shown as copyable code
+  async function copyText(text, btn) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta);
+      ta.select(); document.execCommand("copy"); ta.remove();
+    }
+    const was = btn.textContent; btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = was; }, 1500);
+  }
+  function copyButton(label, getText) {
+    const b = document.createElement("button"); b.className = "copy"; b.textContent = label;
+    b.onclick = (e) => { e.stopPropagation(); copyText(getText(), b); };
+    return b;
+  }
+  function renderReply(el, done) {
+    const raw = el.dataset.raw || "";
+    el.textContent = "";
+    const fence = /```([\w#+.-]*)[^\n]*\n?([\s\S]*?)(```|$)/g;
+    let at = 0, m;
+    while ((m = fence.exec(raw)) !== null) {
+      if (m.index > at) el.appendChild(document.createTextNode(raw.slice(at, m.index).replace(/\n+$/, "\n")));
+      const box = document.createElement("div"); box.className = "code";
+      const head = document.createElement("div"); head.className = "code-head";
+      const lang = document.createElement("span"); lang.textContent = m[1] || "code";
+      const code = m[2].replace(/\n$/, "");
+      head.append(lang, copyButton("Copy", () => code));
+      const pre = document.createElement("pre"); pre.textContent = code;
+      box.append(head, pre); el.appendChild(box);
+      at = fence.lastIndex;
+      if (m[0].length === 0) break;
+    }
+    if (at < raw.length) el.appendChild(document.createTextNode(raw.slice(at).replace(/^\n+/, "")));
+    if (done && raw.trim()) {
+      const foot = document.createElement("div"); foot.className = "msg-foot";
+      foot.appendChild(copyButton("Copy", () => raw.replace(/```[\w#+.-]*[^\n]*\n?/g, "").trim()));
+      el.appendChild(foot);
+    }
+  }
+
   function showCard(c) {
     if (document.getElementById("card-" + c.card_id)) return;
     const el = document.createElement("div");
@@ -375,9 +432,10 @@
         case "state": brainState = m.state; render(); break;
         case "transcript": bubble("you", m.text); current = null; break;
         case "reply_text":
-          if (m.done) { current = null; break; }
+          if (m.done) { if (current) renderReply(current, true); current = null; break; }
           if (!current) current = bubble("jarvis", "");
-          current.lastChild.textContent += m.text;
+          current.dataset.raw = (current.dataset.raw || "") + m.text;
+          renderReply(current, false);
           log.scrollTop = log.scrollHeight;
           break;
         case "card": showCard(m); break;

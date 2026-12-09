@@ -35,6 +35,10 @@ idle again once playback drains           State(idle)
 ```
 
 - Everything streams: Jarvis starts speaking after the **first sentence**, not the whole reply.
+- Code on screen: ``` fenced code blocks in a reply (`sentences.CodeFence`) go to the screen as
+  they are and are never spoken or tag-stripped; the screen shows them as code with a Copy
+  button, and every reply has a Copy button. Messages can be selected and copied in both themes
+  (in Arc only the messages take clicks, so tapping the face still talks).
 - A bare wake phrase ("Hey Jarvis.") is answered in code ("Yes, Sir?", cached audio) without a
   Claude call, then the terminal listens for the request; the exchange is added to the
   conversation so Claude has it.

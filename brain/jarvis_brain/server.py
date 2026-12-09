@@ -44,7 +44,7 @@ from .briefings import BriefingSchedule, BriefingService
 from .reminders import ReminderService
 from .publish import publish_later
 from .selfupgrade import UpgradeManager, take_rollback_note
-from .sentences import SentenceSplitter
+from .sentences import CodeFence, SentenceSplitter, speakable
 from .stt import Transcriber
 from .themes import DEFAULT_THEME, THEMES, ThemeStore, resolve
 from .graph import Graph, GraphAuth
@@ -54,7 +54,7 @@ from .mail_watch import Announcement, ImportantSenders, MailWatcher, Sorter, par
 from .tasks import TaskStore
 from .vault import Vault
 from .github import TOKEN_VAR as GITHUB_TOKEN_VAR, GitHubAccess
-from .weather import Weather
+from .weather import ALERTS_VAR, Weather, WarningWatcher
 from .web import KEY_VAR as WEB_KEY_VAR, WebAccess
 from .tools import CLAUDE_SEARCH_VAR, ToolBox, request_tools
 from .tts import make_speaker
@@ -136,6 +136,13 @@ class Brain:
         # Weather (weather.py): the Bureau of Meteorology's public feeds, no key
         self.weather = Weather.from_env()
         log.info("weather: Bureau of Meteorology, usual place %s", self.weather.default_place)
+        # Severe weather warnings for the usual place, said on every terminal (weather.py)
+        self.weather_alerts: WarningWatcher | None = None
+        if os.environ.get(ALERTS_VAR, "on").strip().lower() not in {"0", "off", "false", "no"}:
+            self.weather_alerts = WarningWatcher(self.weather, self.deliver_reminder,
+                                                 REPO_ROOT / "data" / "weather-warnings.json")
+        log.info("weather warnings: %s", "spoken" if self.weather_alerts else f"off ({ALERTS_VAR})")
+        self._warn_loop: asyncio.Task | None = None
         log.info("github: %s", "configured" if self.github.configured
                  else f"not set up ({GITHUB_TOKEN_VAR})")
         self.reminders = ReminderService(self.tasks, self.deliver_reminder)
@@ -167,12 +174,14 @@ class Brain:
         self._briefing_loop = asyncio.create_task(self.briefing_service.run())
         if self.mail_watch:
             self._mail_loop = asyncio.create_task(self.mail_watch.run())
+        if getattr(self, "weather_alerts", None):
+            self._warn_loop = asyncio.create_task(self.weather_alerts.run())
         # Self-upgrades are committed here; get them onto GitHub (publish.py)
         self._publish = asyncio.create_task(publish_later(REPO_ROOT))
 
     async def on_cleanup(self, app: web.Application) -> None:
         for loop in (self._reminder_loop, self._briefing_loop, self._mail_loop,
-                     getattr(self, "_publish", None)):
+                     getattr(self, "_warn_loop", None), getattr(self, "_publish", None)):
             if loop:
                 loop.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -601,22 +610,35 @@ class TerminalSession:
         """Send reply text as it arrives and speak it sentence by sentence.
 
         Mood tags are stripped from the text shown on screen; each spoken sentence's tag becomes
-        an Emote sent just before its audio.
+        an Emote sent just before its audio. ``` code blocks go to the screen as they are (shown
+        as copyable code there) and are never spoken.
         """
         sentences: asyncio.Queue[str | None] = asyncio.Queue()
         speaker = asyncio.create_task(self._speak_worker(sentences, follow_up))
         splitter = SentenceSplitter()
         shown = TagStripper()
+        fence = CodeFence()
         first = True
+
+        async def route(parts: list[tuple[bool, str]]) -> None:
+            for is_code, part in parts:
+                if is_code:
+                    if text := shown.flush():      # prose before the block, then the code
+                        await self.send(ReplyText(text))
+                    await self.send(ReplyText(part))
+                    continue
+                if text := shown.feed(part):
+                    await self.send(ReplyText(text))
+                for sentence in splitter.feed(speakable(part)):
+                    sentences.put_nowait(sentence)
+
         try:
             async for piece in pieces:
                 if first and self.turn_t0:
                     first = False
                     log.info("[timing] first reply text %.2fs after end of speech", self._since_turn())
-                if text := shown.feed(piece):
-                    await self.send(ReplyText(text))
-                for sentence in splitter.feed(piece):
-                    sentences.put_nowait(sentence)
+                await route(fence.feed(piece))
+            await route(fence.flush())
             if text := shown.flush():
                 await self.send(ReplyText(text))
             for sentence in splitter.flush():
