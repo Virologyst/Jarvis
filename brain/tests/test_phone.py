@@ -150,3 +150,13 @@ def test_tools_are_valid_findable_and_in_the_prompt():
     assert tool_schema_problems(REQUEST_TOOLS) == []
     prompt = " ".join(SYSTEM_PROMPT.split())
     assert "never guess a number" in prompt and "phone text sms ring" in prompt
+
+
+def test_only_the_desktop_sessions_bus_is_used():
+    """A KDE Connect started in session 0 (the brain's) has no phone: never talk to it."""
+    from jarvis_brain.kdebus import desktop_bus_pids
+    listing = ('"dbus-daemon.exe","13404","Console","1","10,352 K"' + chr(10)
+               + '"dbus-daemon.exe","24332","Services","0","9,100 K"' + chr(10)
+               + 'INFO: No tasks are running which match the specified criteria.')
+    assert desktop_bus_pids(listing) == {"13404"}
+    assert desktop_bus_pids("") == set()

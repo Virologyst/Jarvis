@@ -104,8 +104,15 @@ class Phone:
 
     async def _subprocess(self, args: list[str]) -> tuple[int, str]:
         def go():
+            from .kdebus import BusError, bus_address
+            try:
+                # Always the desktop's KDE Connect: left to itself, the CLI would start a
+                # second one, without the phone, in the brain's session
+                env = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": bus_address()}
+            except BusError as e:
+                raise PhoneError(str(e))
             p = subprocess.run([self.cli, *args], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
+                               encoding="utf-8", errors="replace", timeout=TIMEOUT_S, env=env,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return p.returncode, (p.stdout or "") + (p.stderr or "")
         try:

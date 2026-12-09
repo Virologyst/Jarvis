@@ -37,15 +37,30 @@ def _run(args: list[str]) -> str:
                           creationflags=_NO_WINDOW).stdout
 
 
+def desktop_bus_pids(listing: str) -> set[str]:
+    """dbus-daemon processes in a desktop session, from `tasklist /FO CSV /NH`. Session 0 (where
+    the brain and SSH run) is left out: a KDE Connect started there has no phone, and talking to
+    it would hide the real one."""
+    return {row[1] for row in csv.reader(io.StringIO(listing))
+            if len(row) > 3 and row[0].lower() == "dbus-daemon.exe" and row[3].strip() not in ("", "0")}
+
+
 def bus_port() -> int:
-    """The local port KDE Connect's dbus-daemon is listening on."""
-    pids = {row[1] for row in csv.reader(io.StringIO(_run(
-        ["tasklist", "/FI", "IMAGENAME eq dbus-daemon.exe", "/FO", "CSV", "/NH"]))) if len(row) > 1}
+    """The local port the desktop's KDE Connect message bus (dbus-daemon) listens on."""
+    pids = desktop_bus_pids(_run(
+        ["tasklist", "/FI", "IMAGENAME eq dbus-daemon.exe", "/FO", "CSV", "/NH"]))
     for line in _run(["netstat", "-ano", "-p", "TCP"]).splitlines():
         p = line.split()
         if len(p) == 5 and p[3] == "LISTENING" and p[4] in pids and p[1].startswith("127.0.0.1:"):
             return int(p[1].rsplit(":", 1)[1])
-    raise BusError("KDE Connect isn't running on the brain PC (no message bus).")
+    raise BusError("KDE Connect isn't running on the brain PC's desktop. It starts when the "
+                   "Jarvis account signs in; open it there.")
+
+
+def bus_address() -> str:
+    """For kdeconnect-cli: DBUS_SESSION_BUS_ADDRESS, so it uses the desktop's bus instead of
+    starting a second KDE Connect (without the phone) in the brain's own session."""
+    return f"tcp:host=127.0.0.1,port={bus_port()}"
 
 
 def _user_sid() -> str:
