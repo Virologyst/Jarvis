@@ -303,10 +303,22 @@ class BomWarning:
     text: str
     areas: list[str]
     aacs: set[str]
+    what: str = ""    # "for damaging winds and heavy rainfall"
+    where: str = ""   # "parts of Southeast Coast Forecast District"
 
     @property
     def ended(self) -> bool:
         return bool(_ENDED.match(self.title))
+
+    @property
+    def said(self) -> str:
+        """The warning in one spoken line: what it is, for what, and where."""
+        line = self.title
+        if self.what:
+            line += " " + self.what
+        if self.where:
+            line += ", in " + self.where
+        return line
 
 
 def parse_warning(pid: str, raw: bytes) -> BomWarning | None:
@@ -317,12 +329,21 @@ def parse_warning(pid: str, raw: bytes) -> BomWarning | None:
         return None
     if (root.findtext("amoc/product-type") or "").strip() != "W":
         return None
-    texts = [(t.get("type") or "", " ".join((t.text or "").split())) for t in root.iter("text")]
-    title = next((v for k, v in texts if k == "warning_title" and v), "") or pid
+    # The words are usually in <p> paragraphs inside each <text>, so take all of its text
+    texts = [(t.get("type") or "", " ".join(" ".join(t.itertext()).split()))
+             for t in root.iter("text")]
+    first = {k: v for k, v in reversed(texts) if v}
+    title = first.get("warning_title", "") or first.get("warning_headline", "") or pid
+    what = first.get("warning_phenomena_summary", "").rstrip(". ")
+    if what.isupper() or re.search(r"[A-Z]{4}", what):    # "for DAMAGING WINDS" -> lower case
+        what = what.lower()
+    if what and not what.startswith(("for ", "due to ")):
+        what = "for " + what
+    where = first.get("warning_area_summary", "").rstrip(". ")
     body = " ".join(v for k, v in texts if v and k != "warning_title")
     areas = [a.get("description", "") for a in root.iter("area")]
     return BomWarning(pid, title, root.findtext("amoc/issue-time-local") or "", body,
-                    areas, {a.get("aac", "") for a in root.iter("area")})
+                      areas, {a.get("aac", "") for a in root.iter("area")}, what, where)
 
 
 class WarningWatcher:
@@ -408,10 +429,10 @@ class WarningWatcher:
                 self.seen[pid] = w.title   # ended before we ever said it: nothing to say
                 continue
             if w.ended:
-                text = f"Sir, the Bureau has called off a weather warning: {w.title}."
+                text = f"Sir, the Bureau has called off a weather warning: {w.said}."
             else:
                 text = (f"[concerned] Sir, a weather warning from the Bureau of Meteorology: "
-                        f"{w.title}.")
+                        f"{w.said}.")
             note = (f"[A Bureau of Meteorology warning that concerns {place}, issued "
                     f"{_time_said(w.issued)}. Areas: {', '.join(dict.fromkeys(w.areas))[:400]}. "
                     f"The warning: {w.text[:WARN_NOTE_CHARS]} For the forecast use weather.]")

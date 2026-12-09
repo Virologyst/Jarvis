@@ -55,6 +55,7 @@ from .tasks import TaskStore
 from .vault import Vault
 from .github import TOKEN_VAR as GITHUB_TOKEN_VAR, GitHubAccess
 from .weather import ALERTS_VAR, Weather, WarningWatcher
+from .phone import TEXT_KIND, Phone, rebuild_text
 from .web import KEY_VAR as WEB_KEY_VAR, WebAccess
 from .tools import CLAUDE_SEARCH_VAR, ToolBox, request_tools
 from .tts import make_speaker
@@ -103,6 +104,10 @@ class Brain:
         self.mailbox = Mailbox(Graph(mail_auth))
         self.calendar = Calendar(self.mailbox.graph)   # same sign-in (outlook_calendar.py)
         self.approvals.register(EVENT_KIND, rebuild_event(self.calendar))   # new-event cards
+        # Sir's phone through KDE Connect on this PC (phone.py); texts go through a card
+        self.phone = Phone.from_env()
+        if self.phone is not None:
+            self.approvals.register(TEXT_KIND, rebuild_text(self.phone))
         self.approvals.register(REPLY_KIND, self.mailbox.rebuild_reply)   # reply cards
         self.approvals.restore()   # after every owner of saved cards has registered
         log.info("email: %s", "configured" if mail_auth.configured
@@ -308,6 +313,7 @@ class TerminalSession:
                         web=getattr(brain, "web", None),
                         github=getattr(brain, "github", None),
                         weather=getattr(brain, "weather", None),
+                        phone=getattr(brain, "phone", None),
                         calendar=getattr(brain, "calendar", None),
                         briefings=getattr(brain, "briefings", None))
         self.conversation = Conversation(brain.client, s.model, s.effort, s.idle_reset_minutes,

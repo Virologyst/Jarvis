@@ -36,6 +36,7 @@ from .tasks import TaskError, TaskStore, parse_day
 from .themes import THEMES, describe
 from .vault import ROUTINES_NOTE, Vault, VaultError
 from .weather import DEFAULT_DAYS as WEATHER_DAYS, Weather, WeatherError
+from .phone import TEXT_KIND, Phone, PhoneError
 from .web import WIDE_RESULTS, WebAccess
 
 log = logging.getLogger(__name__)
@@ -679,6 +680,47 @@ TOOLS += [
 ]
 _DAY_TOOLS = {"daily_priorities", "calendar_day", "routine_done"}
 
+# Sir's phone (Android, through KDE Connect on the brain PC; phone.py)
+_PHONE_TOOLS = {"phone_ring", "phone_notifications", "phone_send_to_phone", "phone_text"}
+TOOLS += [
+    {
+        "name": "phone_ring",
+        "description": ("Find Sir's phone: make it ring loudly, even on silent, until he "
+                        "finds it."),
+        "input_schema": _schema({}, []),
+    },
+    {
+        "name": "phone_notifications",
+        "description": ("Read the notifications showing on Sir's phone: messages, missed "
+                        "calls, texts, app alerts. For 'anything on my phone?', 'did anyone "
+                        "text me?', 'what's that buzz?'."),
+        "input_schema": _schema({}, []),
+    },
+    {
+        "name": "phone_send_to_phone",
+        "description": ("Send something to Sir's own phone: a link, an address, a number, a "
+                        "note or a code snippet ('send that to my phone'). It lands on the "
+                        "phone's clipboard and notifications; a link opens there."),
+        "input_schema": _schema(
+            {"text": {"type": "string", "description": "The link or text to send."}},
+            ["text"]),
+    },
+    {
+        "name": "phone_text",
+        "description": ("Send a text message (SMS) from Sir's phone to someone. Puts up an "
+                        "approval card; nothing is sent until Sir approves it. Needs their "
+                        "phone number."),
+        "input_schema": _schema(
+            {"to": {"type": "string",
+                    "description": "Their phone number, e.g. 0412 345 678 or +61412345678. "
+                                   "A number only, never a name."},
+             "message": {"type": "string", "description": "The text, exactly as it's sent."},
+             "name": {"type": "string", "description": "Who it's to, for the card; empty if "
+                                                       "unknown."}},
+            ["to", "message"]),
+    },
+]
+
 # Adding to Sir's Outlook calendar: always through an approval card (invitations go out from his
 # account when it has invitees), so the tool only plans the event and puts the card up.
 TOOLS += [
@@ -1160,7 +1202,9 @@ class ToolBox:
                  calendar: Calendar | None = None,
                  briefings: BriefingSchedule | None = None,
                  github: GitHubAccess | None = None,
-                 weather: Weather | None = None):
+                 weather: Weather | None = None,
+                 phone: Phone | None = None):
+        self.phone = phone
         self.upgrades = upgrades
         self.briefings = briefings
         self.web = web
@@ -1233,6 +1277,13 @@ class ToolBox:
             except (OSError, aiohttp.ClientError, asyncio.TimeoutError) as e:
                 log.warning("email: %s", e)
                 return "I couldn't reach Microsoft's email service just now."
+        if name in _PHONE_TOOLS:
+            if self.phone is None:
+                return "Sir's phone isn't connected here (KDE Connect on the brain PC)."
+            try:
+                return await self._run_phone_tool(name, args)
+            except PhoneError as e:
+                return str(e)
         if name == "weather":
             if self.weather is None:
                 return "The weather service isn't connected here."
@@ -1562,6 +1613,25 @@ class ToolBox:
         card = self.approvals.propose(plan.title, plan.body, action)
         await self.show_card(card)
         return f"An approval card is up: {plan.title}. Nothing is deleted until it's approved."
+
+    async def _run_phone_tool(self, name: str, args: dict) -> str:
+        phone = self.phone
+        if name == "phone_ring":
+            return await phone.ring()
+        if name == "phone_notifications":
+            return await phone.notifications()
+        if name == "phone_send_to_phone":
+            return await phone.share(str(args.get("text") or ""))
+        # phone_text: only ever through an approval card
+        if self.approvals is None:
+            return "Sending a text needs the approval screen, which isn't here."
+        title, body, data, said = phone.plan_text(str(args.get("to") or ""),
+                                                  str(args.get("message") or ""),
+                                                  str(args.get("name") or ""))
+        card = self.approvals.propose(title, body, phone.send_action(data), data=data,
+                                      kind=TEXT_KIND)
+        await self.show_card(card)
+        return f"An approval card is up for {said}. Nothing is sent until Sir approves it."
 
     async def _propose_event(self, args: dict) -> str:
         """Check a new calendar event and put it on an approval card."""

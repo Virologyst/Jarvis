@@ -248,3 +248,36 @@ def test_matched_by_name_ended_unsaid_and_retried_without_a_terminal(tmp_path):
 def test_warning_alerts_can_be_switched_off(monkeypatch):
     from jarvis_brain.weather import ALERTS_VAR
     assert ALERTS_VAR == "JARVIS_WEATHER_ALERTS"
+
+
+REAL_LAYOUT = """<?xml version="1.0" encoding="UTF-8"?><product><amoc><identifier>IDQ21033</identifier>
+<issue-time-local tz="EST">2026-12-09T16:04:28+10:00</issue-time-local><product-type>W</product-type>
+</amoc><warning><warning-info>
+  <text type="warning_title">
+      <p>Severe Thunderstorm Warning</p>
+  </text>
+  <text type="warning_area_summary">
+      <p>parts of Darling Downs and Granite Belt and Southeast Coast Forecast Districts.</p>
+      <p/>
+  </text>
+  <text type="warning_phenomena_summary"><p>for DAMAGING WINDS, LARGE HAILSTONES and HEAVY RAINFALL</p></text>
+  <text type="warning_advice"><p>Emergency services advise people to:</p><p>* Close doors and windows.</p></text>
+</warning-info><area aac="QLD_PW015" description="Southeast Coast" type="public-district"/></warning></product>"""
+
+
+def test_the_bureaus_paragraph_layout_is_read_and_said_in_full(tmp_path):
+    """The real files put every text in <p> paragraphs: the title must not fall back to the
+    product code ("a weather warning: IDQ21033")."""
+    from jarvis_brain.weather import parse_warning
+    w = parse_warning("IDQ21033", REAL_LAYOUT.encode())
+    assert w.title == "Severe Thunderstorm Warning"
+    assert w.said == ("Severe Thunderstorm Warning for damaging winds, large hailstones and heavy "
+                      "rainfall, in parts of Darling Downs and Granite Belt and Southeast Coast "
+                      "Forecast Districts")
+    assert "Close doors and windows." in w.text
+    watcher, said, _ = make_watcher(tmp_path, {"IDQ21033.xml": REAL_LAYOUT})
+    run(watcher.check())
+    assert said[0].text.endswith("Severe Thunderstorm Warning for damaging winds, large "
+                                 "hailstones and heavy rainfall, in parts of Darling Downs and "
+                                 "Granite Belt and Southeast Coast Forecast Districts.")
+    assert "IDQ21033" not in said[0].text
