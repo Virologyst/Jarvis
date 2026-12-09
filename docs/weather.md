@@ -44,9 +44,13 @@ The brain log says `weather: Bureau of Meteorology, usual place Brisbane` at sta
 
 `WarningWatcher` (in `weather.py`) checks the Bureau's current Queensland warnings every 5
 minutes: every `IDQ2xxxx.xml` file in the public folder whose product type is a warning (severe
-thunderstorm, flood, cyclone, fire weather and so on). A warning concerns the usual place when
-it covers its forecast area or district (Brisbane: Southeast Coast, `QLD_PW015`) or names the
-place in its title, areas or text. Then J says, on every terminal as soon as it's free:
+thunderstorm, flood, cyclone, fire weather and so on). A warning concerns Sir only when it
+names one of `JARVIS_WEATHER_ALERT_PLACES` (default `Brisbane, Greater Brisbane, Moorooka`, plus
+the usual place) in its title, the areas actually under warning, or its text ("Locations which
+may be affected include Brisbane..."), or covers the usual place's own forecast area
+(`QLD_PT001`). Being in the same district isn't enough (a Southeast Coast warning for Toowoomba
+isn't said), nor is a parent region: in a metropolitan warning only the areas the Bureau marks
+as warned count, not "Greater Brisbane and Surrounds" above them. Then J says, on every terminal as soon as it's free:
 
 > Sir, a weather warning from the Bureau of Meteorology: Severe Thunderstorm Warning for ...
 

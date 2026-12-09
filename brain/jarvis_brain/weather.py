@@ -279,6 +279,11 @@ class Weather:
 # --- Severe weather warnings, spoken ---------------------------------------------------------------
 
 ALERTS_VAR = "JARVIS_WEATHER_ALERTS"      # "off" stops the spoken warnings
+# A warning is only said if it names one of these (its title, the areas actually under warning,
+# or its text, e.g. "Locations which may be affected include Brisbane..."): being in the same
+# forecast district (all of the Southeast Coast, out to Toowoomba) isn't enough
+ALERT_PLACES_VAR = "JARVIS_WEATHER_ALERT_PLACES"
+DEFAULT_ALERT_PLACES = "Brisbane, Greater Brisbane, Moorooka"
 WARN_EVERY_S = 5 * 60
 WARN_NOTE_CHARS = 3000
 _ENDED = re.compile(r"^\s*(final|cancell?ation)\b", re.I)
@@ -341,9 +346,14 @@ def parse_warning(pid: str, raw: bytes) -> BomWarning | None:
         what = "for " + what
     where = first.get("warning_area_summary", "").rstrip(". ")
     body = " ".join(v for k, v in texts if v and k != "warning_title")
-    areas = [a.get("description", "") for a in root.iter("area")]
+    # Only the areas actually under warning: when the Bureau marks them (phase="NEW" and so on),
+    # the unmarked ones are just the parent region ("Greater Brisbane and Surrounds" above a
+    # warning for Toowoomba and the Lockyer Valley)
+    every = [a for a in root.iter("area") if a.get("type") != "region"]
+    warned = [a for a in every if a.get("phase")] or every
+    areas = [" ".join(a.get("description", "").split()) for a in warned]
     return BomWarning(pid, title, root.findtext("amoc/issue-time-local") or "", body,
-                      areas, {a.get("aac", "") for a in root.iter("area")}, what, where)
+                      areas, {a.get("aac", "") for a in warned}, what, where)
 
 
 class WarningWatcher:
@@ -385,7 +395,9 @@ class WarningWatcher:
     async def _where(self) -> tuple[str, set[str], list[str]]:
         """The usual place, its forecast codes and the names a warning for it would use."""
         place = self.weather.default_place
-        names, aacs = [place], set()
+        wanted = os.environ.get(ALERT_PLACES_VAR, DEFAULT_ALERT_PLACES)
+        names = list(dict.fromkeys([place, *(n.strip() for n in wanted.split(",") if n.strip())]))
+        aacs: set[str] = set()
         try:
             towns = await self.weather._product(STATES[self.state]["towns"])
         except WeatherError:
@@ -394,10 +406,7 @@ class WarningWatcher:
         here = next((a for a in areas.values() if a.get("type") == "location"
                      and _norm(a.get("description", "")) == _norm(place)), None)
         if here is not None:
-            aacs |= {here.get("aac", ""), here.get("parent-aac", "")}
-            district = areas.get(here.get("parent-aac"))
-            if district is not None and district.get("description"):
-                names.append(district.get("description"))
+            aacs.add(here.get("aac", ""))      # the place itself, never its whole district
         return place, aacs - {""}, names
 
     def concerns(self, w: BomWarning, aacs: set[str], names: list[str]) -> bool:

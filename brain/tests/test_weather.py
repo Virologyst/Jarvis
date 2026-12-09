@@ -275,9 +275,34 @@ def test_the_bureaus_paragraph_layout_is_read_and_said_in_full(tmp_path):
                       "rainfall, in parts of Darling Downs and Granite Belt and Southeast Coast "
                       "Forecast Districts")
     assert "Close doors and windows." in w.text
-    watcher, said, _ = make_watcher(tmp_path, {"IDQ21033.xml": REAL_LAYOUT})
+    brisbane = REAL_LAYOUT.replace(
+        "</warning-info>", '<text type="warning"><p>Locations which may be affected include '
+        'Brisbane, Ipswich and Logan.</p></text></warning-info>')
+    watcher, said, _ = make_watcher(tmp_path, {"IDQ21033.xml": brisbane})
     run(watcher.check())
     assert said[0].text.endswith("Severe Thunderstorm Warning for damaging winds, large "
                                  "hailstones and heavy rainfall, in parts of Darling Downs and "
                                  "Granite Belt and Southeast Coast Forecast Districts.")
     assert "IDQ21033" not in said[0].text
+
+
+def test_only_warnings_that_name_brisbane_or_moorooka_are_said(tmp_path):
+    """The two warnings of 9 Dec 2026 that were said but shouldn't have been: one for the whole
+    Southeast Coast district whose towns were Toowoomba to Clifton, and one listed under the
+    "Greater Brisbane and Surrounds" region but for Dalby, Toowoomba and the Lockyer Valley."""
+    toowoomba = REAL_LAYOUT.replace(
+        "</warning-info>", '<text type="warning"><p>Locations which may be affected include '
+        'Toowoomba, Oakey, Pittsworth, Millmerran and Clifton.</p></text></warning-info>')
+    metro = ('<?xml version="1.0"?><product><amoc><product-type>W</product-type></amoc>'
+             '<warning><warning-info><text type="warning_title"><p>Severe Thunderstorm Warning'
+             '</p></text></warning-info>'
+             '<area aac="QLD_ME004" description="Greater Brisbane and Surrounds" '
+             'type="metropolitan"><area aac="QLD_ME008" phase="NEW" description="Dalby" '
+             'type="metropolitan"/><area aac="QLD_ME010" phase="NEW" description="Toowoomba " '
+             'type="metropolitan"/></area></warning></product>')
+    moorooka = metro.replace('description="Dalby"', 'description="Moorooka"')
+    watcher, said, _ = make_watcher(tmp_path, {"IDQ21033.xml": toowoomba, "IDQ21035.xml": metro,
+                                               "IDQ21036.xml": moorooka})
+    run(watcher.check())
+    assert len(said) == 1 and said[0].text.endswith("Severe Thunderstorm Warning.")
+    assert "Moorooka" in said[0].note
