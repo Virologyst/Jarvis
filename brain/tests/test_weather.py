@@ -156,3 +156,95 @@ def test_weather_tool_through_the_toolbox_and_prompt():
     assert not tool.get("defer_loading")                      # always at hand
     prompt = " ".join(SYSTEM_PROMPT.split())
     assert "use the weather tool (the Bureau of Meteorology) for every weather question" in prompt
+
+
+# --- Spoken severe weather warnings -----------------------------------------------------------
+
+def warning(title, areas=(("QLD_PW015", "Southeast Coast"),), text="Locations which may be "
+            "affected include Brisbane, Ipswich and Logan.", kind="W"):
+    area_xml = "".join(f'<area aac="{a}" description="{d}" type="public-district"/>'
+                       for a, d in areas)
+    return (f'<?xml version="1.0"?><product><amoc><product-type>{kind}</product-type>'
+            f'<issue-time-local>2026-12-09T15:05:00+10:00</issue-time-local></amoc>'
+            f'<warning><warning-info><text type="warning_title">{title}</text>'
+            f'<text type="preamble">{text}</text></warning-info>{area_xml}</warning></product>')
+
+
+TOWNS_WITH_DISTRICT = TOWNS.replace(
+    '<area aac="QLD_PT001" description="Brisbane" type="location">',
+    '<area aac="QLD_PW015" description="Southeast Coast" type="public-district"/>'
+    '<area aac="QLD_PT001" description="Brisbane" type="location" parent-aac="QLD_PW015">')
+
+
+def make_watcher(tmp_path, files, deliver_ok=True):
+    from jarvis_brain.weather import WarningWatcher
+    said = []
+
+    async def deliver(a):
+        said.append(a)
+        return deliver_ok
+
+    files["IDQ11295.xml"] = TOWNS_WITH_DISTRICT
+    bom = FakeBom(files)                 # the same dict: a test changes what the Bureau has
+
+    async def listing():
+        return ["IDQ60920.xml", *files]
+
+    w = WarningWatcher(Weather("Brisbane", fetch=bom), deliver, tmp_path / "warn.json",
+                       listing=listing, fetch=bom)
+    return w, said, files
+
+
+def test_a_new_warning_for_the_usual_place_is_said_once(tmp_path):
+    files = {"IDQ21033.xml": warning("Severe Thunderstorm Warning for Southeast Coast"),
+             "IDQ20831.xml": warning("Minor Flood Warning for the Moonie River",
+                                     areas=(("QLD_RC123", "Moonie River"),), text="Far away."),
+             "IDQ20999.xml": warning("Not a warning", kind="F")}
+    w, said, _ = make_watcher(tmp_path, files)
+    run(w.check())
+    assert len(said) == 1
+    assert said[0].text == ("[concerned] Sir, a weather warning from the Bureau of Meteorology: "
+                            "Severe Thunderstorm Warning for Southeast Coast.")
+    assert "concerns Brisbane" in said[0].note and "Ipswich and Logan" in said[0].note
+    run(w.check())
+    assert len(said) == 1                                     # not again
+    # Remembered across a restart
+    w2, said2, _ = make_watcher(tmp_path, files)
+    run(w2.check())
+    assert said2 == []
+
+
+def test_upgrades_and_cancellations_are_said_and_old_ones_forgotten(tmp_path):
+    files = {"IDQ21033.xml": warning("Severe Thunderstorm Warning for Southeast Coast")}
+    w, said, files = make_watcher(tmp_path, files)
+    run(w.check())
+    files["IDQ21033.xml"] = warning("Very Dangerous Thunderstorm Warning for Southeast Coast")
+    run(w.check())
+    assert "Very Dangerous" in said[-1].text
+    files["IDQ21033.xml"] = warning("Cancellation of Severe Thunderstorm Warning")
+    run(w.check())
+    assert said[-1].text == ("Sir, the Bureau has called off a weather warning: Cancellation of "
+                             "Severe Thunderstorm Warning.")
+    del files["IDQ21033.xml"]
+    run(w.check())
+    assert w.seen == {}
+
+
+def test_matched_by_name_ended_unsaid_and_retried_without_a_terminal(tmp_path):
+    files = {"IDQ20700.xml": warning("Flood Warning for the Brisbane River",
+                                     areas=(("QLD_RC001", "Brisbane River"),), text=""),
+             "IDQ20701.xml": warning("Final Flood Warning for the Logan River",
+                                     areas=(("QLD_RC002", "Logan River"),),
+                                     text="Brisbane residents unaffected.")}
+    w, said, _ = make_watcher(tmp_path, files, deliver_ok=False)
+    run(w.check())
+    assert [a.text for a in said] == [
+        "[concerned] Sir, a weather warning from the Bureau of Meteorology: Flood Warning for "
+        "the Brisbane River."]                                # the Final one is never said
+    run(w.check())
+    assert len(said) == 2                                     # nobody heard it: tried again
+
+
+def test_warning_alerts_can_be_switched_off(monkeypatch):
+    from jarvis_brain.weather import ALERTS_VAR
+    assert ALERTS_VAR == "JARVIS_WEATHER_ALERTS"

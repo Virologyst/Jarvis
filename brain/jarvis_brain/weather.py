@@ -16,13 +16,17 @@ import asyncio
 import difflib
 import ftplib
 import io
+import json
 import logging
 import os
 import re
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime
+
+from .mail_watch import Announcement
 
 log = logging.getLogger(__name__)
 
@@ -270,3 +274,162 @@ class Weather:
             if out:
                 return out
         return {}
+
+
+# --- Severe weather warnings, spoken ---------------------------------------------------------------
+
+ALERTS_VAR = "JARVIS_WEATHER_ALERTS"      # "off" stops the spoken warnings
+WARN_EVERY_S = 5 * 60
+WARN_NOTE_CHARS = 3000
+_ENDED = re.compile(r"^\s*(final|cancell?ation)\b", re.I)
+
+List = Callable[[], Awaitable[list[str]]]
+
+
+async def ftp_list() -> list[str]:
+    """Every product file name in the Bureau's public folder."""
+    def get() -> list[str]:
+        with ftplib.FTP(FTP_HOST, timeout=TIMEOUT_S) as ftp:
+            ftp.login()
+            return [n.rsplit("/", 1)[-1] for n in ftp.nlst(FTP_DIR)]
+    return await asyncio.wait_for(asyncio.to_thread(get), TIMEOUT_S + 10)
+
+
+@dataclass
+class BomWarning:
+    pid: str
+    title: str
+    issued: str
+    text: str
+    areas: list[str]
+    aacs: set[str]
+
+    @property
+    def ended(self) -> bool:
+        return bool(_ENDED.match(self.title))
+
+
+def parse_warning(pid: str, raw: bytes) -> BomWarning | None:
+    """A Bureau warning product, or None if the file isn't a warning."""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return None
+    if (root.findtext("amoc/product-type") or "").strip() != "W":
+        return None
+    texts = [(t.get("type") or "", " ".join((t.text or "").split())) for t in root.iter("text")]
+    title = next((v for k, v in texts if k == "warning_title" and v), "") or pid
+    body = " ".join(v for k, v in texts if v and k != "warning_title")
+    areas = [a.get("description", "") for a in root.iter("area")]
+    return BomWarning(pid, title, root.findtext("amoc/issue-time-local") or "", body,
+                    areas, {a.get("aac", "") for a in root.iter("area")})
+
+
+class WarningWatcher:
+    """Every few minutes, reads the Bureau's current warnings for the home state and says any
+    new one that concerns Sir's usual place (named in it, or its forecast district): on every
+    terminal, like an email announcement, with the full warning kept for "tell me more". A
+    warning is said again only when the Bureau changes its title (an upgrade, say), and once
+    more when it's cancelled. Remembered across restarts (data/weather-warnings.json)."""
+
+    def __init__(self, weather: Weather, deliver: Callable[[object], Awaitable[bool]],
+                 state_path, state: str = HOME_STATE, every_s: float = WARN_EVERY_S,
+                 listing: List | None = None, fetch: Fetch | None = None):
+        self.weather = weather
+        self.deliver = deliver
+        self.path = state_path
+        self.state = state
+        self.every_s = every_s
+        self._list = listing or ftp_list
+        self._fetch = fetch or ftp_fetch
+        letter = STATES[state]["towns"][2]
+        self._name = re.compile(rf"^ID{letter}2\d{{4}}\.xml$")
+        self.seen: dict[str, str] = self._load()
+
+    def _load(self) -> dict[str, str]:
+        try:
+            data = json.loads(open(self.path, encoding="utf-8").read())
+            return {str(k): str(v) for k, v in data.items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def _save(self) -> None:
+        try:
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(self.seen, f, indent=1)
+        except OSError as e:
+            log.warning("weather warnings: can't save %s: %s", self.path, e)
+
+    async def _where(self) -> tuple[str, set[str], list[str]]:
+        """The usual place, its forecast codes and the names a warning for it would use."""
+        place = self.weather.default_place
+        names, aacs = [place], set()
+        try:
+            towns = await self.weather._product(STATES[self.state]["towns"])
+        except WeatherError:
+            return place, aacs, names
+        areas = {a.get("aac"): a for a in towns.iter("area")}
+        here = next((a for a in areas.values() if a.get("type") == "location"
+                     and _norm(a.get("description", "")) == _norm(place)), None)
+        if here is not None:
+            aacs |= {here.get("aac", ""), here.get("parent-aac", "")}
+            district = areas.get(here.get("parent-aac"))
+            if district is not None and district.get("description"):
+                names.append(district.get("description"))
+        return place, aacs - {""}, names
+
+    def concerns(self, w: BomWarning, aacs: set[str], names: list[str]) -> bool:
+        if w.aacs & aacs:
+            return True
+        hay = " ".join([w.title, *w.areas, w.text])
+        return any(re.search(rf"\b{re.escape(n)}\b", hay, re.I) for n in names if n)
+
+    async def check(self) -> None:
+        names_now = [n for n in await self._list() if self._name.match(n)]
+        place, aacs, names = await self._where()
+        current: set[str] = set()
+        for name in sorted(names_now):
+            pid = name[:-4]
+            try:
+                w = parse_warning(pid, await self._fetch(name))
+            except (OSError, EOFError, ftplib.Error, asyncio.TimeoutError, WeatherError) as e:
+                log.warning("weather warnings: %s %s", name, e)
+                if pid in self.seen:
+                    current.add(pid)       # couldn't read it this time; don't forget it
+                continue
+            if w is None or not self.concerns(w, aacs, names):
+                continue
+            current.add(pid)
+            before = self.seen.get(pid)
+            if before == w.title:
+                continue
+            if w.ended and before is None:
+                self.seen[pid] = w.title   # ended before we ever said it: nothing to say
+                continue
+            if w.ended:
+                text = f"Sir, the Bureau has called off a weather warning: {w.title}."
+            else:
+                text = (f"[concerned] Sir, a weather warning from the Bureau of Meteorology: "
+                        f"{w.title}.")
+            note = (f"[A Bureau of Meteorology warning that concerns {place}, issued "
+                    f"{_time_said(w.issued)}. Areas: {', '.join(dict.fromkeys(w.areas))[:400]}. "
+                    f"The warning: {w.text[:WARN_NOTE_CHARS]} For the forecast use weather.]")
+            if await self.deliver(Announcement(text=text, note=note)):
+                log.info("weather warning said: %s", w.title)
+                self.seen[pid] = w.title
+            # else no terminal to hear it: try again next time
+        gone = set(self.seen) - current - {n[:-4] for n in names_now}
+        for pid in gone:
+            del self.seen[pid]
+        self._save()
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self.check()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a bad check mustn't stop later ones
+                log.exception("weather warning check failed")
+            await asyncio.sleep(self.every_s)

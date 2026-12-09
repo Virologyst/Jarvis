@@ -40,8 +40,27 @@ expected rainfall. For Brisbane it adds the Bureau's detailed words (storms, sev
 
 The brain log says `weather: Bureau of Meteorology, usual place Brisbane` at start-up.
 
+## Spoken warnings
+
+`WarningWatcher` (in `weather.py`) checks the Bureau's current Queensland warnings every 5
+minutes: every `IDQ2xxxx.xml` file in the public folder whose product type is a warning (severe
+thunderstorm, flood, cyclone, fire weather and so on). A warning concerns the usual place when
+it covers its forecast area or district (Brisbane: Southeast Coast, `QLD_PW015`) or names the
+place in its title, areas or text. Then J says, on every terminal as soon as it's free:
+
+> Sir, a weather warning from the Bureau of Meteorology: Severe Thunderstorm Warning for ...
+
+with the full warning kept in the announcement's note, so "tell me more" works. Rules:
+
+- Said once. Said again only when the Bureau changes the title (an upgrade to "Very Dangerous
+  Thunderstorm Warning"), and once more when it's cancelled or final, if it was said before.
+- No quiet hours: a warning at night is still said.
+- If no terminal is connected, it's tried again at the next check.
+- What's been said is kept in `data/weather-warnings.json` (survives restarts); warnings the
+  Bureau has taken down are forgotten.
+- `JARVIS_WEATHER_ALERTS=off` in the brain's `.env` turns them off. The log says
+  `weather warnings: spoken` at start-up and `weather warning said: ...` each time.
+
 ## Not yet
 
-- Weather warnings as their own feed (severe thunderstorm, flood); for now they come through the
-  forecast words.
-- Spoken weather alerts, such as a severe storm warning for the usual place.
+- Warnings for other states (the watcher follows the home state, Queensland).
