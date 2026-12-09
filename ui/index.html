@@ -166,6 +166,9 @@
     -webkit-mask-image: linear-gradient(to top, #000 45%, transparent 100%);
             mask-image: linear-gradient(to top, #000 45%, transparent 100%); }
   body[data-theme="arc"] .hint { display: none; }
+  /* stack the conversation from the bottom, in the clear part, not up in the fade (margin, not
+     justify-content, so older messages can still be scrolled back to) */
+  body[data-theme="arc"] #log > :first-child { margin-top: auto; }
   body[data-theme="arc"] .msg { max-width: 100%; padding: 0; border: 0; background: none; border-radius: 0;
     font-size: 19px; }
   body[data-theme="arc"] .msg.jarvis { color: #dff7ff; text-shadow: 0 0 10px rgba(64,190,255,.75); }
