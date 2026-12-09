@@ -362,7 +362,7 @@ def test_jarvis_keeps_its_everyday_tools_loaded() -> None:
     assert REQUEST_TOOLS[0] == TOOL_SEARCH and not TOOL_SEARCH.get("defer_loading")
     loaded = {t["name"] for t in REQUEST_TOOLS[1:] if not t.get("defer_loading")}
     assert loaded == {"get_time", "tasks_for_day", "add_task", "update_task",
-                      "set_task_reminder"}
+                      "set_task_reminder", "web_search"}   # web_search: Claude's own
     assert len(REQUEST_TOOLS) - 1 - len(loaded) >= 20          # the rest load on demand
 
 

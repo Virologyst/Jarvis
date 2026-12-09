@@ -55,7 +55,7 @@ from .tasks import TaskStore
 from .vault import Vault
 from .github import TOKEN_VAR as GITHUB_TOKEN_VAR, GitHubAccess
 from .web import KEY_VAR as WEB_KEY_VAR, WebAccess
-from .tools import REQUEST_TOOLS, ToolBox
+from .tools import CLAUDE_SEARCH_VAR, ToolBox, request_tools
 from .tts import make_speaker
 from .voicecommands import parse_voice_decision, pick_card
 from .wakecheck import bare_wake_reply, heard_wake_phrase
@@ -123,8 +123,13 @@ class Brain:
         self._mail_loop: asyncio.Task | None = None
         # The internet (web.py): reading pages always works; searching needs a Brave key
         self.web = WebAccess.from_env()
-        log.info("web search: %s", "configured" if self.web.search_configured
+        log.info("wide web search (Brave): %s", "configured" if self.web.search_configured
                  else f"not set up ({WEB_KEY_VAR})")
+        # Quick questions use Claude's own web search (tools.WEB_SEARCH) unless switched off
+        self.request_tools = request_tools()
+        log.info("quick web search (Claude): %s",
+                 "on" if any(t.get("name") == "web_search" for t in self.request_tools)
+                 else f"off ({CLAUDE_SEARCH_VAR})")
         # Sir's GitHub repositories (github.py): read-only, with the token he adds to .env by hand
         self.github = GitHubAccess.from_env()
         log.info("github: %s", "configured" if self.github.configured
@@ -291,7 +296,8 @@ class TerminalSession:
                         calendar=getattr(brain, "calendar", None),
                         briefings=getattr(brain, "briefings", None))
         self.conversation = Conversation(brain.client, s.model, s.effort, s.idle_reset_minutes,
-                                         tools=REQUEST_TOOLS, run_tool=tools.run)
+                                         tools=getattr(brain, "request_tools", None)
+                                         or request_tools(), run_tool=tools.run)
         self.listening = False
         self.listen_reason = ""
         self.always_listening = False   # permanent listening, per terminal; off at startup

@@ -165,8 +165,10 @@ it's made.
 See [vault.md](vault.md).
 
 ## The internet
-`brain/jarvis_brain/web.py`: `web_search` (Brave Search API, key `JARVIS_BRAVE_API_KEY` in the
-brain's `.env`, added by hand) and `read_web_page` (a page's main text, in parts). Read-only GETs
+Hybrid search: `web_search` is Claude's own server-side web search for quick questions
+(`tools.WEB_SEARCH`, always loaded), and `brain/jarvis_brain/web.py` has `web_search_wide` (Brave
+Search API, key `JARVIS_BRAVE_API_KEY` in the brain's `.env`, added by hand) for big searches and
+`read_web_page` (a page's main text, in parts). Read-only GETs
 with no cookies, so no approval card; only public internet addresses (checked at lookup and on
 every redirect), with timeouts and size caps. Web content is untrusted, like email. See
 [web.md](web.md).

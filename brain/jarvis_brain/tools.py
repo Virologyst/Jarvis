@@ -35,7 +35,7 @@ from .priorities import Briefing
 from .tasks import TaskError, TaskStore, parse_day
 from .themes import THEMES, describe
 from .vault import ROUTINES_NOTE, Vault, VaultError
-from .web import DEFAULT_RESULTS, WebAccess
+from .web import WIDE_RESULTS, WebAccess
 
 log = logging.getLogger(__name__)
 
@@ -706,27 +706,33 @@ TOOLS += [
 _BRIEFING_TOOLS = {"briefing_schedule"}
 
 # --- The internet (web.py) ----------------------------------------------------------------------
-# Read-only, so no card: searching sends the query to Brave Search (key in the brain's .env), and
-# reading fetches a public page's text. Web content is untrusted outside content, like email.
+# Read-only, so no card. Two ways to search, a hybrid: quick questions go to Claude's own web
+# search (WEB_SEARCH below: Anthropic searches and reads within the same request, billed on the
+# Claude key), and big searches (shopping around, comparisons, lists, research) go to Brave
+# (web_search_wide: up to 20 results for Jarvis to work through with read_web_page). Reading
+# fetches a public page's text. Web content is untrusted outside content, like email.
 TOOLS += [
     {
-        "name": "web_search",
+        "name": "web_search_wide",
         "description": (
-            "Web search on the internet: look up online anything current or that you don't know, "
-            "e.g. products and prices in Australia ('multi-bay hard drive docks'), news, opening "
-            "hours, facts. Returns the top results with title, short snippet, source site and "
-            "web address (the address is for read_web_page, never to read out). To browse a "
-            "result in full, use read_web_page."),
+            "Wide web search on the internet (Brave): for big searches that need many results to "
+            "work through, e.g. shopping around for products and prices in Australia ('multi-bay "
+            "hard drive docks'), comparing options, finding all the businesses or sources on "
+            "something, research: look up lots online. Returns up to 20 results with title, "
+            "short snippet, source site and web address (the address is for read_web_page, "
+            "never to read out). To browse a result in full, use read_web_page. For a quick "
+            "question with one answer, use web_search instead."),
         "input_schema": _schema(
             {"query": {"type": "string", "description": "What to search for, as search words."},
-             "count": {"type": "string", "description": "How many results, 1 to 10 (default 5)."}},
+             "count": {"type": "string",
+                       "description": "How many results, 1 to 20 (default 10)."}},
             ["query"]),
     },
     {
         "name": "read_web_page",
         "description": (
             "Browse the internet: open a web page online by its address (usually from "
-            "web_search) and read its main text, without menus, scripts or adverts. Long pages "
+            "web_search_wide) and read its main text, without menus, scripts or adverts. Long pages "
             "come back in parts; the result says which start to use to read on."),
         "input_schema": _schema(
             {"url": {"type": "string", "description": "The page's full web address."},
@@ -735,7 +741,7 @@ TOOLS += [
             ["url"]),
     },
 ]
-_WEB_TOOLS = {"web_search", "read_web_page"}
+_WEB_TOOLS = {"web_search_wide", "read_web_page"}
 
 # --- Sir's GitHub repositories (github.py) -------------------------------------------------------
 # Read-only GETs to the GitHub REST API with the token in the brain's .env (JARVIS_GITHUB_TOKEN,
@@ -1056,8 +1062,27 @@ for _tool in TOOLS:
 
 # Plain-language search (BM25) over tool names, descriptions and settings. Never deferred.
 TOOL_SEARCH = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}
-# What a conversation sends: the search tool plus every tool (see llm.Conversation)
-REQUEST_TOOLS = [TOOL_SEARCH, *TOOLS]
+# Claude's own web search, for quick questions (the hybrid above): Anthropic runs the searches
+# inside the request and hands Claude the results with citations; nothing runs here. Always
+# loaded (not deferred) so a quick question needs no tool search first. At most 3 searches a
+# turn; results and prices favour Australia. JARVIS_CLAUDE_SEARCH=off leaves it out.
+# The basic version on purpose: tried on 2026-12-09, the newer ones (which filter results with
+# code) were no more accurate and sometimes said their working out loud ("Search again.").
+WEB_SEARCH = {"type": "web_search_20250305", "name": "web_search", "max_uses": 3,
+              "user_location": {"type": "approximate", "country": "AU",
+                                "region": "Queensland", "timezone": "Australia/Brisbane"}}
+CLAUDE_SEARCH_VAR = "JARVIS_CLAUDE_SEARCH"
+
+
+def request_tools(claude_search: bool | None = None) -> list[dict]:
+    """What a conversation sends: the search tools plus every tool (see llm.Conversation)."""
+    if claude_search is None:
+        claude_search = os.environ.get(CLAUDE_SEARCH_VAR, "on").strip().lower() not in (
+            "0", "off", "false", "no")
+    return [TOOL_SEARCH, *([WEB_SEARCH] if claude_search else []), *TOOLS]
+
+
+REQUEST_TOOLS = request_tools(True)
 
 
 class ToolBox:
@@ -1152,11 +1177,11 @@ class ToolBox:
         if name in _WEB_TOOLS:
             if self.web is None:
                 return "Internet access isn't connected here."
-            if name == "web_search":
+            if name == "web_search_wide":
                 try:
-                    count = int(str(args.get("count") or DEFAULT_RESULTS).strip())
+                    count = int(str(args.get("count") or WIDE_RESULTS).strip())
                 except ValueError:   # a loose tool: the value may not be a number
-                    count = DEFAULT_RESULTS
+                    count = WIDE_RESULTS
                 return await self.web.search(str(args.get("query") or ""), count)
             try:
                 start = int(args.get("start") or 0)

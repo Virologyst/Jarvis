@@ -41,8 +41,9 @@ SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
 SEARCH_TIMEOUT_S = 10.0
 PAGE_TIMEOUT_S = 15.0
 CONNECT_TIMEOUT_S = 8.0
-MAX_RESULTS = 10
+MAX_RESULTS = 20                            # Brave's most per request
 DEFAULT_RESULTS = 5
+WIDE_RESULTS = 10                           # web_search_wide's default
 SNIPPET_CHARS = 300
 MAX_PAGE_BYTES = 3 * 1024 * 1024            # stop downloading after this much
 MAX_SEARCH_BYTES = 1024 * 1024
@@ -326,7 +327,7 @@ class _Page:
 
 
 class WebAccess:
-    """web_search and read_web_page for the tool box."""
+    """web_search_wide (Brave) and read_web_page for the tool box."""
 
     def __init__(self, api_key: str | None, country: str = "AU", fetch: Fetch | None = None,
                  now: Callable[[], float] = time.monotonic):
