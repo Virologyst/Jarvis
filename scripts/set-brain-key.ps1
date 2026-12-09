@@ -6,7 +6,7 @@
 # in C:\Users\Jarvis\Jarvis\.env, and restarts the brain so it's used straight away.
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet("ANTHROPIC_API_KEY", "JARVIS_BRAVE_API_KEY")]
+    [ValidateSet("ANTHROPIC_API_KEY", "JARVIS_BRAVE_API_KEY", "JARVIS_GITHUB_TOKEN")]
     [string]$Name,
     [string]$BrainHost = "jarvis-pc"
 )

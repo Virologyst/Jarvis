@@ -12,7 +12,8 @@ searching "git github repository repo commits branches issues pull requests").
 Create a GitHub personal access token for Sir's account. A fine-grained token is best: give it
 access to the repositories Jarvis should see (including Aptium-Ai's, if that organisation allows
 it) with **read-only** permissions for Contents, Metadata, Issues and Pull requests, and nothing
-else. Add it to the brain's `.env` yourself and restart the brain:
+else. Put it on the brain with `scripts\set-brain-key.ps1 JARVIS_GITHUB_TOKEN` (typing hidden; it
+restarts the brain), or add it to the brain's `.env` yourself and restart the brain:
 
 ```
 JARVIS_GITHUB_TOKEN=github_pat_...
