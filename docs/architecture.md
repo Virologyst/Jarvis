@@ -113,7 +113,8 @@ deleted and on-hold tasks stay quiet.
 
 ## Daily priorities
 `brain/jarvis_brain/priorities.py`: `daily_priorities` combines Sir's Outlook calendar
-(`outlook_calendar.py`, read-only, `Calendars.Read` through the email sign-in), the to-do list and
+(`outlook_calendar.py`, `Calendars.Read` through the email sign-in; adding events with
+`calendar_add_event` goes through an approval card and `Calendars.ReadWrite`), the to-do list and
 his Obsidian project notes into one ranked list: fixed times, overdue, due today, daily routines,
 due weekly and monthly routines, project next steps. Duplicates are said once; a source that
 can't be reached is named. Only reads, except `routine_done`, which dates a routine in Sir's

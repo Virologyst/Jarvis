@@ -49,7 +49,7 @@ from .stt import Transcriber
 from .themes import DEFAULT_THEME, THEMES, ThemeStore, resolve
 from .graph import Graph, GraphAuth
 from .mail import REPLY_KIND, Mailbox
-from .outlook_calendar import Calendar
+from .outlook_calendar import EVENT_KIND, Calendar, rebuild_event
 from .mail_watch import Announcement, ImportantSenders, MailWatcher, Sorter, parse_quiet
 from .tasks import TaskStore
 from .vault import Vault
@@ -101,7 +101,8 @@ class Brain:
         # Sir's Microsoft 365 mailbox (graph.py); tools say so if it isn't set up or signed in
         mail_auth = GraphAuth.from_env()
         self.mailbox = Mailbox(Graph(mail_auth))
-        self.calendar = Calendar(self.mailbox.graph)   # read-only, same sign-in (outlook_calendar.py)
+        self.calendar = Calendar(self.mailbox.graph)   # same sign-in (outlook_calendar.py)
+        self.approvals.register(EVENT_KIND, rebuild_event(self.calendar))   # new-event cards
         self.approvals.register(REPLY_KIND, self.mailbox.rebuild_reply)   # reply cards
         self.approvals.restore()   # after every owner of saved cards has registered
         log.info("email: %s", "configured" if mail_auth.configured

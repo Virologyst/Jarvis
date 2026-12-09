@@ -1,8 +1,8 @@
 """Microsoft Graph: Sir's Microsoft 365 mailbox and calendar, signed in once on the brain PC.
 
 Jarvis is registered in V Source's Microsoft 365 (Entra ID) as a public client with delegated
-permissions for the signed-in user's own mail (Mail.ReadWrite, Mail.Send) and, read-only, his own
-calendar (Calendars.Read), and nothing else: no other mailboxes, no admin rights, no client
+permissions for the signed-in user's own mail (Mail.ReadWrite, Mail.Send) and his own calendar
+(Calendars.Read to look, Calendars.ReadWrite to add events after an approval card), and nothing else: no other mailboxes, no admin rights, no client
 secret. Email asks only for the mail scopes, so a sign-in from before the calendar was added
 keeps email working; the calendar asks for its own scope and says so if Sir needs to sign in
 again to give it. Sir signs in once with a device code
@@ -36,7 +36,8 @@ log = logging.getLogger(__name__)
 GRAPH = "https://graph.microsoft.com/v1.0"
 # offline_access (for the refresh token) is added by MSAL itself
 SCOPES = ["Mail.ReadWrite", "Mail.Send", "User.Read"]
-CALENDAR_SCOPES = ["Calendars.Read"]        # read-only: Jarvis never changes the calendar
+CALENDAR_SCOPES = ["Calendars.Read"]                 # looking at the calendar
+CALENDAR_WRITE_SCOPES = ["Calendars.ReadWrite"]      # adding events, only after an approval card
 TOKEN_CACHE = REPO_ROOT / "data" / "email" / "token-cache.json"
 MAX_RETRIES = 3
 
@@ -105,6 +106,10 @@ class GraphAuth:
         if not result or "access_token" not in result:
             reason = (result or {}).get("error_description", "no saved sign-in")
             log.warning("graph: silent sign-in failed for %s: %s", scopes, reason)
+            if scopes == CALENDAR_WRITE_SCOPES:
+                raise GraphError("Jarvis can't add to the Outlook calendar yet: Sir needs to "
+                                 "sign in again to allow it (python -m jarvis_brain.mail_login "
+                                 "on the brain PC).")
             if scopes == CALENDAR_SCOPES:
                 raise GraphError("Jarvis can't see the Outlook calendar yet: it needs calendar "
                                  "permission (Calendars.Read) in Microsoft 365 and Sir signing "
@@ -122,7 +127,7 @@ class GraphAuth:
     def sign_in(self, show: Callable[[str], None] = print) -> str:
         """Device-code sign-in: shows a code to enter at microsoft.com/devicelogin, waits."""
         app = self._application()
-        flow = app.initiate_device_flow(scopes=SCOPES + CALENDAR_SCOPES)
+        flow = app.initiate_device_flow(scopes=SCOPES + CALENDAR_SCOPES + CALENDAR_WRITE_SCOPES)
         if "user_code" not in flow:
             raise GraphError(f"Microsoft wouldn't start a sign-in: "
                              f"{flow.get('error_description') or flow}")

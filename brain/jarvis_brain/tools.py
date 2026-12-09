@@ -30,7 +30,7 @@ from .filewrite import FileWriter
 from .github import GitHubAccess
 from .graph import GraphError
 from .mail import REPLY_KIND, Mailbox
-from .outlook_calendar import Calendar
+from .outlook_calendar import EVENT_KIND, Calendar, create_action, plan_event
 from .priorities import Briefing
 from .tasks import TaskError, TaskStore, parse_day
 from .themes import THEMES, describe
@@ -659,8 +659,8 @@ TOOLS += [
         "name": "calendar_day",
         "description": (
             "What's in Sir's Outlook calendar on a day (meetings and appointments: time, title, "
-            "place, who's coming), Brisbane time. Read-only: you can't add, change, accept or "
-            "decline events."),
+            "place, who's coming), Brisbane time. To add an event use calendar_add_event; "
+            "you can't change, delete, accept or decline existing events."),
         "input_schema": _schema(
             {"date": {"type": "string", "description": "Which day: " + _DATE + " Empty for today."}}),
     },
@@ -678,6 +678,35 @@ TOOLS += [
     },
 ]
 _DAY_TOOLS = {"daily_priorities", "calendar_day", "routine_done"}
+
+# Adding to Sir's Outlook calendar: always through an approval card (invitations go out from his
+# account when it has invitees), so the tool only plans the event and puts the card up.
+TOOLS += [
+    {
+        "name": "calendar_add_event",
+        "description": (
+            "Add an event to Sir's Outlook calendar: book a meeting or appointment, block out "
+            "time, schedule something, put a reminder in the calendar, invite people, set up a "
+            "Teams meeting. Puts up an approval card; nothing is added (and no invitation sent) "
+            "until Sir approves it. Brisbane time."),
+        "input_schema": _schema(
+            {"title": {"type": "string", "description": "What the event is called."},
+             "date": {"type": "string", "description": "Which day: " + _DATE},
+             "start": {"type": "string",
+                       "description": "Start time, e.g. '15:00' or '3pm'. Empty for all day."},
+             "end": {"type": "string",
+                     "description": "End time, e.g. '16:30'. Empty to use the length instead."},
+             "minutes": {"type": "string",
+                         "description": "Length in minutes if there's no end time (default 60)."},
+             "location": {"type": "string", "description": "Where, if anywhere."},
+             "invitees": {"type": "string",
+                          "description": "Email addresses to invite, comma-separated; empty for "
+                                         "none. Addresses only, never just names."},
+             "notes": {"type": "string", "description": "Notes for the event, if any."},
+             "teams": {"type": "boolean", "description": "True to make it a Teams meeting."}},
+            ["title", "date"]),
+    },
+]
 
 # --- Scheduled briefings (briefings.py): said unprompted at set times; changing when only changes
 # Jarvis's own settings file (data/briefings.json), like the theme, so no card.
@@ -1182,6 +1211,8 @@ class ToolBox:
                 return self._run_task_tool(name, args)
             except TaskError as e:
                 return str(e)
+        if name == "calendar_add_event":
+            return await self._propose_event(args)
         if name in _DAY_TOOLS:
             try:
                 return await self._run_day_tool(name, args)
@@ -1531,6 +1562,39 @@ class ToolBox:
         card = self.approvals.propose(plan.title, plan.body, action)
         await self.show_card(card)
         return f"An approval card is up: {plan.title}. Nothing is deleted until it's approved."
+
+    async def _propose_event(self, args: dict) -> str:
+        """Check a new calendar event and put it on an approval card."""
+        if self.calendar is None:
+            return "The Outlook calendar isn't connected here."
+        if self.approvals is None:
+            return "Adding to the calendar needs the approval screen, which isn't here."
+        today = self._today()
+        try:
+            day = parse_day(str(args.get("date") or ""), today)
+        except TaskError as e:
+            return str(e)
+        if day is None:
+            return "Which day should it go on?"
+        try:
+            minutes = int(str(args.get("minutes") or "0").strip() or 0)
+        except ValueError:   # a loose tool: the value may not be a number
+            minutes = 0
+        try:
+            plan = await plan_event(
+                self.calendar, str(args.get("title") or ""), day, str(args.get("start") or ""),
+                str(args.get("end") or ""), minutes, str(args.get("location") or ""),
+                str(args.get("invitees") or ""), str(args.get("notes") or ""),
+                bool(args.get("teams")))
+        except ValueError as e:
+            return str(e)
+        card = self.approvals.propose(plan.card_title, plan.card_body,
+                                      create_action(self.calendar, plan.payload),
+                                      data={"payload": plan.payload}, kind=EVENT_KIND)
+        await self.show_card(card)
+        return (f"An approval card is up: {plan.said}. Nothing is added to the calendar"
+                + (" and no invitation goes out" if plan.payload.get("attendees") else "")
+                + " until Sir approves it.")
 
     # --- the day: calendar, daily priorities, routines ---------------------------------------
 

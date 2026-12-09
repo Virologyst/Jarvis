@@ -407,7 +407,7 @@ def test_tools_are_described_loose_and_valid() -> None:
         assert name in SYSTEM_PROMPT
     assert "what are my priorities today?" in SYSTEM_PROMPT
     assert "daily priorities briefing" in SYSTEM_PROMPT
-    assert "never add" in SYSTEM_PROMPT and "Purchases" in SYSTEM_PROMPT
+    assert "use calendar_add_event" in SYSTEM_PROMPT and "Purchases" in SYSTEM_PROMPT
     tasks_for_day = next(t for t in REQUEST_TOOLS if t.get("name") == "tasks_for_day")
     assert "daily_priorities" in tasks_for_day["description"]
     assert tool_schema_problems(REQUEST_TOOLS) == []

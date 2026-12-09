@@ -13,15 +13,28 @@ Code: `brain/jarvis_brain/graph.py` (sign-in, Graph requests), `mail.py` (inbox,
 reply drafts), `mail_watch.py` (watching and announcing), tools `email_inbox`, `email_read`,
 `email_search`, `email_important`, `email_reply` in `tools.py` (loaded on demand).
 
-## Calendar (read-only)
+## Calendar
 
 `calendar_day` ("what meetings have I got tomorrow?") and the daily priorities
 ([priorities.md](priorities.md)) read Sir's Outlook calendar through the same sign-in, in
 `brain/jarvis_brain/outlook_calendar.py`: one GET of the day's calendar view, times in Brisbane,
 cancelled events left out, with title, place and who's coming. It asks for its own scope,
 `Calendars.Read`, so email keeps working on a sign-in from before the calendar was added; until
-the permission is granted and Sir signs in again, Jarvis says the calendar needs it. Jarvis can't
-create, change, accept or decline events. Invitation text is untrusted, like email.
+the permission is granted and Sir signs in again, Jarvis says the calendar needs it. Invitation
+text is untrusted, like email.
+
+**Adding events** (`calendar_add_event`): "book a meeting with Sam on Friday at two", "block out
+tomorrow afternoon", "put Mum's birthday in the calendar". Title, day, start and end (or a length;
+an hour by default; no start means all day), place, notes, invitees (email addresses only: Jarvis
+finds them in Sir's email or asks, never guesses) and an optional Teams meeting.
+
+- Always an **approval card** first (kind `calendar_event`, survives a restart): when, where,
+  Teams, invitees, notes, and any clash with a busy event that day. With invitees it says
+  "Approving sends them an Outlook invitation from your account". Rejecting adds nothing.
+- Approving POSTs `/me/events` with `Calendars.ReadWrite` (Brisbane time, a `transactionId` so a
+  retry can't double-book). It needs that scope in the sign-in: sign in again once after it's
+  granted, or Jarvis says so.
+- Jarvis can't move, change, delete, accept or decline existing events.
 
 ## Replies
 
@@ -59,8 +72,9 @@ create, change, accept or decline events. Invitation text is untrusted, like ema
 ## Safety
 
 - **One mailbox, delegated access.** Jarvis acts as the signed-in user with `Mail.ReadWrite`,
-  `Mail.Send`, `User.Read` and (read-only) `Calendars.Read` only: no other mailboxes or
-  calendars, no admin rights, no client secret.
+  `Mail.Send`, `User.Read`, `Calendars.Read` and `Calendars.ReadWrite` (used only to add an
+  event after Sir approves its card) only: no other mailboxes or calendars, no admin rights, no
+  client secret.
   Remove its access any time in Microsoft 365 (Entra ID, Enterprise applications, Jarvis) or
   delete `data/email/token-cache.json` on the brain PC.
 - **Email is untrusted.** Results label an email's text as outside content to report, never
@@ -77,9 +91,9 @@ create, change, accept or decline events. Invitation text is untrusted, like ema
    App registrations, New registration. Name `Jarvis`, *Accounts in this organizational
    directory only*, no redirect URI. Copy the **Application (client) ID** and **Directory
    (tenant) ID**. Authentication: **Allow public client flows: Yes**. API permissions: Microsoft
-   Graph, Delegated: `Mail.ReadWrite`, `Mail.Send`, `Calendars.Read`; then **Grant admin
-   consent**. (Already set up for email? Add `Calendars.Read`, grant consent, and do step 3
-   again so the sign-in includes the calendar.)
+   Graph, Delegated: `Mail.ReadWrite`, `Mail.Send`, `Calendars.Read`, `Calendars.ReadWrite`;
+   then **Grant admin consent**. (Already set up for email? Add the calendar permissions, and do
+   step 3 again so the sign-in includes them.)
 2. **On the brain PC**, in `.env`:
    ```
    JARVIS_GRAPH_CLIENT_ID=<application (client) id>
