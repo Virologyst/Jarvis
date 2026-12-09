@@ -3,7 +3,9 @@ send it a link or a note.
 
 KDE Connect runs on the brain PC in Sir's desktop session (the Microsoft Store app, paired with
 the phone); the brain drives it with its command-line tool, kdeconnect-cli, which reaches the
-running app even from the brain's background session. Nothing here talks to the phone directly.
+running app even from the brain's background session. Notifications are read from the app's own
+message bus instead (kdebus.py): the CLI's list comes back empty. Nothing here talks to the phone
+directly.
 
 Texts go out from Sir's own number, so they're only ever sent by an approved card (kind
 "phone_text"); ringing, reading notifications and sending things to his own phone aren't.
@@ -33,6 +35,16 @@ _NUMBER = re.compile(r"^\+?\(?[0-9][0-9 ()\-]{5,18}[0-9]$")
 
 # Runs the CLI with these arguments: (exit code, output with errors)
 Runner = Callable[[list[str]], Awaitable[tuple[int, str]]]
+# Reads the phone's notifications (a device id -> KDE Connect's notification properties)
+NotificationReader = Callable[[str], list[dict]]
+
+
+def _bus_notifications(device_id: str) -> list[dict]:
+    from .kdebus import BusError, phone_notifications
+    try:
+        return phone_notifications(device_id)
+    except BusError as e:
+        raise PhoneError(f"I couldn't read the phone's notifications: {e}")
 
 
 class PhoneError(Exception):
@@ -71,9 +83,11 @@ class Device:
 
 class Phone:
     def __init__(self, cli: str | None = None, run: Runner | None = None,
-                 device_name: str | None = None):
+                 device_name: str | None = None,
+                 read_notifications: NotificationReader | None = None):
         self.cli = cli
         self._run = run or self._subprocess
+        self._read_notifications = read_notifications or _bus_notifications
         self.device_name = (device_name if device_name is not None
                             else os.environ.get(PHONE_VAR, "")).strip().lower()
 
@@ -131,10 +145,16 @@ class Phone:
 
     async def notifications(self) -> str:
         d = await self.device()
-        out = await self.run("-d", d.id, "--list-notifications")
-        items = [ln.strip()[2:].strip() if ln.strip().startswith("- ") else ln.strip()
-                 for ln in out.splitlines()]
-        items = [i for i in items if i and not re.match(r"^\d+ notifications?", i)]
+        found = await asyncio.to_thread(self._read_notifications, d.id)
+        items = []
+        for n in found:
+            app = " ".join(str(n.get("appName") or "").split()) or "An app"
+            title = " ".join(str(n.get("title") or "").split())
+            text = " ".join(str(n.get("text") or "").split())
+            words = ": ".join(x for x in (title, text) if x) or " ".join(
+                str(n.get("ticker") or "").split())
+            if words:
+                items.append(f"{app}: {words}")
         if not items:
             return (f"No notifications showing on {d.name}. (If Sir expects some, the KDE "
                     "Connect app on the phone needs notification access: Android settings, "

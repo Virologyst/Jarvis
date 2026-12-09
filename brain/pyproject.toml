@@ -17,6 +17,7 @@ dependencies = [
     "kokoro-onnx>=0.4",   # the default voice (natural British voices)
     "tzdata",             # timezone database for zoneinfo (Windows has none built in)
     "msal>=1.28",         # Microsoft 365 sign-in for email (graph.py)
+    "jeepney>=0.8",       # reads phone notifications from KDE Connect's local D-Bus (phone.py)
 ]
 
 [project.optional-dependencies]

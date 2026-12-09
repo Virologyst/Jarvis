@@ -24,7 +24,17 @@ Jarvis can't read the full message history or make calls.
 The brain runs `kdeconnect-cli.exe` from the Microsoft Store app (found in
 `C:\Program Files\WindowsApps\KDEe.V.KDEConnect_*`, or set `JARVIS_KDECONNECT_CLI`). The CLI talks
 to the KDE Connect app running in the brain PC's desktop session, which works even from the
-brain's background session. With more than one paired device, `JARVIS_PHONE` picks one by name.
+brain's background session.
+
+Notifications are the exception: `kdeconnect-cli --list-notifications` always prints nothing (it
+asks before its list has loaded). So `kdebus.py` asks the KDE Connect daemon directly over the
+app's private D-Bus: `dbus-daemon` listening on 127.0.0.1 only (its port found from `netstat`),
+signed in as the Jarvis account with that bus's `DBUS_COOKIE_SHA1` cookie in
+`C:\Users\Jarvis\.dbus-keyrings`, as KDE Connect's own tools do. The cookie is used only for
+that handshake, never logged or stored. Read-only: `activeNotifications` and each notification's
+app, title and text; nothing is dismissed or replied to. Needs the `jeepney` package.
+
+With more than one paired device, `JARVIS_PHONE` picks one by name.
 `JARVIS_PHONE_TOOLS=off` turns the tools off.
 
 ## Setting it up
